@@ -91,6 +91,9 @@ class DownloadUtil @Inject constructor(
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
     private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
     private val songUrlCache = HashMap<String, Pair<String, Long>>()
+
+    /** Headers each cached url has to be fetched with, kept alongside it for the cache-hit path. */
+    private val songUrlHeaders = HashMap<String, Map<String, String>>()
     private val dataSourceFactory = ResolvingDataSource.Factory(
         CacheDataSource.Factory()
             .setCache(playerCache)
@@ -110,6 +113,7 @@ class DownloadUtil @Inject constructor(
 
         songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
             return@Factory dataSpec.withUri(it.first.toUri())
+                .withRequestHeaders(dataSpec.httpRequestHeaders + songUrlHeaders[mediaId].orEmpty())
         }
 
         val playbackData = runBlocking(Dispatchers.IO) {
@@ -143,7 +147,9 @@ class DownloadUtil @Inject constructor(
         }
 
         songUrlCache[mediaId] = streamUrl to System.currentTimeMillis() + (playbackData.streamExpiresInSeconds * 1000L)
+        songUrlHeaders[mediaId] = playbackData.streamHeaders
         dataSpec.withUri(streamUrl.toUri())
+            .withRequestHeaders(dataSpec.httpRequestHeaders + playbackData.streamHeaders)
     }
     val downloadNotificationHelper = DownloadNotificationHelper(context, ExoDownloadService.CHANNEL_ID)
     val downloadManager: DownloadManager =
