@@ -16,7 +16,7 @@ import androidx.media3.common.PlaybackException
 import com.kraata.harmony.constants.AudioQuality
 import com.kraata.harmony.db.entities.FormatEntity
 import com.kraata.harmony.utils.YTPlayerUtils.MAIN_CLIENT
-import com.kraata.harmony.utils.YTPlayerUtils.STREAM_FALLBACK_CLIENTS
+import com.kraata.harmony.utils.YTPlayerUtils.STREAM_CLIENTS
 import com.kraata.harmony.utils.YTPlayerUtils.validateStatus
 import com.kraata.harmony.utils.potoken.PoTokenGenerator
 import com.kraata.harmony.utils.potoken.PoTokenResult
@@ -25,10 +25,13 @@ import com.zionhuang.innertube.YouTube
 import com.zionhuang.innertube.models.YouTubeClient
 import com.zionhuang.innertube.models.YouTubeClient.Companion.ANDROID_VR_NO_AUTH
 import com.zionhuang.innertube.models.YouTubeClient.Companion.IOS
+import com.zionhuang.innertube.models.YouTubeClient.Companion.ORIGIN_YOUTUBE_MUSIC
+import com.zionhuang.innertube.models.YouTubeClient.Companion.REFERER_YOUTUBE_MUSIC
 import com.zionhuang.innertube.models.YouTubeClient.Companion.VISIONOS
 import com.zionhuang.innertube.models.YouTubeClient.Companion.WEB_REMIX
 import com.zionhuang.innertube.models.response.PlayerResponse
 import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
 
 object YTPlayerUtils {
 
@@ -41,11 +44,43 @@ object YTPlayerUtils {
     private val poTokenGenerator = PoTokenGenerator()
 
     /**
-     * The main client is used for metadata and initial streams.
+     * How long a client stays skipped for a video after one of its stream urls was refused while
+     * playing. Long enough to get past the refusal, short enough that a transient failure does not
+     * pin the video to another client for the rest of the session.
+     */
+    private const val STREAM_CLIENT_FAILURE_TTL_MS = 5 * 60 * 1000L
+
+    /** videoId -> (client whose stream was refused, when), reported back by the player. */
+    private val failedStreamClients = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    /**
+     * Records that [videoId]'s stream from [clientName] was refused mid-playback. Such a url passes
+     * [validateStatus] at the head of the file and only fails later, so the resolver cannot tell it
+     * apart on its own; the player has to report it for the next resolution to move on to another
+     * client instead of the same dead end.
+     */
+    fun markStreamClientFailed(videoId: String, clientName: String) {
+        failedStreamClients[videoId] = clientName to System.currentTimeMillis()
+    }
+
+    private fun isStreamClientRecentlyFailed(videoId: String, clientName: String): Boolean {
+        val (failedClient, failedAt) = failedStreamClients[videoId] ?: return false
+        if (System.currentTimeMillis() - failedAt >= STREAM_CLIENT_FAILURE_TTL_MS) {
+            failedStreamClients.remove(videoId)
+            return false
+        }
+        return failedClient == clientName
+    }
+
+    /**
+     * The main client is used for metadata only.
      * Do not use other clients for this because it can result in inconsistent metadata.
      * For example other clients can have different normalization targets (loudnessDb).
      *
-     * [com.zionhuang.innertube.models.YouTubeClient.ANDROID_VR_NO_AUTH] Is temporally used as it is out only working client
+     * Deliberately kept out of [STREAM_CLIENTS]: it is bot/token gated and the urls it hands back
+     * are capped at around 1 MB, so neither a failure nor a capped url from it may abort playback
+     * or stop the stream chain on a dead end.
+     *
      * [com.zionhuang.innertube.models.YouTubeClient.WEB_REMIX] should be preferred here because currently it is the only client which provides:
      * - the correct metadata (like loudnessDb)
      * - premium formats
@@ -53,10 +88,13 @@ object YTPlayerUtils {
     private val MAIN_CLIENT: YouTubeClient = ANDROID_VR_NO_AUTH
 
     /**
-     * Clients used for fallback streams in case the streams of the main client do not work.
+     * Clients used for the stream, in order. VISIONOS is not token gated and serves whole tracks;
+     * the token gated clients hand out urls cut off after about 1 MB which still pass
+     * [validateStatus] at the head of the file, so they must not come first or the chain stops on
+     * a dead end.
      */
-    private val STREAM_FALLBACK_CLIENTS: Array<YouTubeClient> = arrayOf(
-        VISIONOS, // avoids the current ANDROID_VR SABR response
+    private val STREAM_CLIENTS: Array<YouTubeClient> = arrayOf(
+        VISIONOS, // avoids the current ANDROID_VR SABR response and the ~1 MB data cap
         IOS, // last resort; recent api changes can produce 403 after 30 seconds
     )
 
@@ -68,12 +106,43 @@ object YTPlayerUtils {
         val format: PlayerResponse.StreamingData.Format,
         val streamUrl: String,
         val streamExpiresInSeconds: Int,
+        /** Client that produced [streamUrl], so the player can report it back if the url is refused. */
+        val streamClient: String = "unknown",
+        /**
+         * Headers the media request has to carry. googlevideo issues a url on behalf of a specific
+         * client and expects the fetch to look like it came from that client; a request with the
+         * http library's own defaults is served briefly and then refused.
+         */
+        val streamHeaders: Map<String, String> = emptyMap(),
     )
+
+    /** Identifies a media request as coming from the client the stream url was issued for. */
+    private fun YouTubeClient.streamHeaders(): Map<String, String> = buildMap {
+        put("User-Agent", userAgent)
+        put("Accept", "*/*")
+        put("Accept-Language", "en-US,en;q=0.9")
+        when (clientName) {
+            "WEB_REMIX" -> {
+                put("Referer", REFERER_YOUTUBE_MUSIC)
+                put("Origin", ORIGIN_YOUTUBE_MUSIC)
+            }
+
+            "WEB_CREATOR" -> {
+                put("Referer", "https://studio.youtube.com/")
+                put("Origin", "https://studio.youtube.com")
+            }
+
+            else -> {
+                put("Referer", "https://www.youtube.com/")
+                put("Origin", "https://www.youtube.com")
+            }
+        }
+    }
 
     /**
      * Custom player response intended to use for playback.
      * Metadata like audioConfig and videoDetails are from [MAIN_CLIENT].
-     * Format & stream can be from [MAIN_CLIENT] or [STREAM_FALLBACK_CLIENTS].
+     * Format & stream come from [STREAM_CLIENTS].
      */
     @Suppress("UNUSED_PARAMETER")
     suspend fun playerResponseForPlayback(
@@ -111,46 +180,49 @@ object YTPlayerUtils {
             Log.w(TAG, "[$videoId] No po token")
         }
 
+        // Metadata only, and deliberately allowed to fail: MAIN_CLIENT is bot gated, so its
+        // response can be unusable and must not abort playback before the stream clients are tried.
         val mainPlayerResponse =
             YouTube.player(videoId, playlistId, MAIN_CLIENT, signatureTimestamp, webPlayerPot)
-                .getOrThrow()
+                .onFailure {
+                    Log.w(TAG, "[$videoId] main client response failed, metadata degraded", it)
+                }
+                .getOrNull()
 
-        val audioConfig = mainPlayerResponse.playerConfig?.audioConfig
-        val videoDetails = mainPlayerResponse.videoDetails
-        val playbackTracking = mainPlayerResponse.playbackTracking
+        val audioConfig = mainPlayerResponse?.playerConfig?.audioConfig
+        val videoDetails = mainPlayerResponse?.videoDetails
+        val playbackTracking = mainPlayerResponse?.playbackTracking
 
         var format: PlayerResponse.StreamingData.Format? = null
         var streamUrl: String? = null
         var streamExpiresInSeconds: Int? = null
+        var streamClient: String? = null
+        var streamHeaders: Map<String, String> = emptyMap()
 
         var streamPlayerResponse: PlayerResponse? = null
-        for (clientIndex in (-1 until STREAM_FALLBACK_CLIENTS.size)) {
+        for ((clientIndex, client) in STREAM_CLIENTS.withIndex()) {
             // reset for each client
             format = null
             streamUrl = null
             streamExpiresInSeconds = null
+            streamClient = null
 
-            // decide which client to use for streams and load its player response
-            val client: YouTubeClient
-            if (clientIndex == -1) {
-                Log.d(TAG, "Trying client: ${MAIN_CLIENT.clientName}")
-                // try with streams from main client first
-                client = MAIN_CLIENT
-                streamPlayerResponse = mainPlayerResponse
-            } else {
-                Log.d(TAG, "Trying fallback client: ${STREAM_FALLBACK_CLIENTS[clientIndex].clientName}")
-                // after main client use fallback clients
-                client = STREAM_FALLBACK_CLIENTS[clientIndex]
+            Log.d(TAG, "Trying stream client ${clientIndex + 1}/${STREAM_CLIENTS.size}: ${client.clientName}")
 
-                if (client.loginRequired && !isLoggedIn) {
-                    // skip client if it requires login but user is not logged in
-                    continue
-                }
-
-                streamPlayerResponse =
-                    YouTube.player(videoId, playlistId, client, signatureTimestamp, webPlayerPot)
-                        .getOrNull()
+            if (client.loginRequired && !isLoggedIn) {
+                // skip client if it requires login but user is not logged in
+                continue
             }
+            if (isStreamClientRecentlyFailed(videoId, client.clientName)) {
+                // the player reported this client's url as refused mid-track; give the next client
+                // a chance instead of resolving the same dead end again
+                Log.d(TAG, "[$videoId] skipping ${client.clientName} after a rejected stream")
+                continue
+            }
+
+            streamPlayerResponse =
+                YouTube.player(videoId, playlistId, client, signatureTimestamp, webPlayerPot)
+                    .getOrNull()
 
             Log.d(TAG, "[$videoId] stream client: ${client.clientName}, " +
                     "playabilityStatus: ${streamPlayerResponse?.playabilityStatus?.let {
@@ -173,11 +245,14 @@ object YTPlayerUtils {
                     streamUrl += "&pot=$webStreamingPot";
                 }
 
-                if (clientIndex == STREAM_FALLBACK_CLIENTS.size - 1) {
+                streamClient = client.clientName
+                streamHeaders = client.streamHeaders()
+
+                if (clientIndex == STREAM_CLIENTS.lastIndex) {
                     /** skip [validateStatus] for last client */
                     break
                 }
-                if (validateStatus(streamUrl)) {
+                if (validateStatus(streamUrl, streamHeaders)) {
                     // working stream found
                     Log.i(TAG, "[$videoId] [${client.clientName}] found working stream")
                     break
@@ -216,6 +291,8 @@ object YTPlayerUtils {
             format,
             streamUrl,
             streamExpiresInSeconds,
+            streamClient ?: "unknown",
+            streamHeaders,
         )
     }
 
@@ -248,14 +325,22 @@ object YTPlayerUtils {
      * Checks if the stream url returns a successful status.
      * If this returns true the url is likely to work.
      * If this returns false the url might cause an error during playback.
+     *
+     * [headers] has to be the ones of the client that issued [url]: googlevideo expects the fetch
+     * to look like it came from that client.
      */
-    private fun validateStatus(url: String): Boolean {
+    private fun validateStatus(url: String, headers: Map<String, String> = emptyMap()): Boolean {
         try {
             val requestBuilder = okhttp3.Request.Builder()
                 .get()
                 .header("Range", "bytes=0-0")
                 .url(url)
+            headers.forEach { (name, value) -> requestBuilder.header(name, value) }
             httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    // logged at warn so release builds still show why a client was dropped
+                    Log.w(TAG, "stream validation failed: HTTP ${response.code}")
+                }
                 return response.isSuccessful
             }
         } catch (e: Exception) {
