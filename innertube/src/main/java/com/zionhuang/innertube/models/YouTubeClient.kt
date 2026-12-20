@@ -8,12 +8,18 @@ data class YouTubeClient(
     val clientVersion: String,
     val clientId: String,
     val userAgent: String,
+    val osName: String? = null,
     val osVersion: String? = null,
+    val deviceMake: String? = null,
+    val deviceModel: String? = null,
+    val androidSdkVersion: String? = null,
     val loginSupported: Boolean = false,
     val loginRequired: Boolean = false,
     val useSignatureTimestamp: Boolean = false,
     val useWebPoTokens: Boolean = false,
     val isEmbedded: Boolean = false,
+    /** Whether the context should also name the user agent, as the real device clients do. */
+    val includeUserAgentInContext: Boolean = false,
     // val origin: String? = null,
     // val referer: String? = null,
 ) {
@@ -21,7 +27,12 @@ data class YouTubeClient(
         client = Context.Client(
             clientName = clientName,
             clientVersion = clientVersion,
+            userAgent = if (includeUserAgentInContext) userAgent else null,
+            osName = osName,
             osVersion = osVersion,
+            deviceMake = deviceMake,
+            deviceModel = deviceModel,
+            androidSdkVersion = androidSdkVersion,
             gl = locale.gl,
             hl = locale.hl,
             visitorData = visitorData
@@ -115,12 +126,23 @@ data class YouTubeClient(
             useSignatureTimestamp = false
         )
 
+        /**
+         * The YouTube client for Apple's Vision Pro. It hands back plain urls that need neither
+         * signature deobfuscation, nor an n-transform, nor a PO token, and those urls serve a whole
+         * track instead of being cut off after about a minute. Measured against Metrolist, which
+         * reaches for this one first.
+         */
         val VISIONOS = YouTubeClient(
             clientName = "VISIONOS",
-            clientVersion = "1.02",
+            clientVersion = "0.1",
             clientId = "101",
-            userAgent = "com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)",
-            osVersion = "25.6.0.23O471",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+            osName = "visionOS",
+            osVersion = "1.3.21O771",
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice14,1",
+            loginSupported = false,
+            useSignatureTimestamp = false,
         )
     }
 }
