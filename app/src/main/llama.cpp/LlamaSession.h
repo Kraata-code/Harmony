@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "HardwareUtils.h"
@@ -50,6 +51,8 @@ struct LlamaContext {
     llama_sampler * sampler = nullptr;
     std::unique_ptr<ConversationManager> conversation_manager;
     ThreadConfig thread_config;
+    // [AI] Keep per-user facts runtime-only instead of baking them into the shared model prompt.
+    std::string user_memory;
     std::vector<llama_token> empty_user_turn_tokens;
     std::vector<llama_token> assistant_close_tokens;
 

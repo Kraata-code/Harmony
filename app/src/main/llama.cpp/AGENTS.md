@@ -1,281 +1,264 @@
 # Instructions for llama.cpp
 
-## Repository Overview
+AI-generated code is allowed. The user is 100% responsible for every line, however it was produced. Codebase guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
 
-llama.cpp is a large-scale C/C++ project for efficient LLM (Large Language Model) inference with minimal setup and dependencies. The project enables running language models on diverse hardware with state-of-the-art performance.
+These instructions apply to ggml-org/llama.cpp only. Forks are exempt.
 
-**Key Facts:**
-- **Primary language**: C/C++ with Python utility scripts
-- **Size**: ~200k+ lines of code across 1000+ files
-- **Architecture**: Modular design with main library (`libllama`) and 40+ executable tools/examples
-- **Core dependency**: ggml tensor library (vendored in `ggml/` directory)
-- **Backends supported**: CPU (AVX/NEON/RVV optimized), CUDA, Metal, Vulkan, SYCL, ROCm, MUSA
-- **License**: MIT
+If `AGENTS.local.md` exists at the repository root, read it. It holds the user's own instructions (git-ignored) and takes precedence over this file.
 
-## Disclose AI Usage
+---
 
-It is crucial to remind contributors that the project mandates disclosure of any AI usage in pull requests. This requirement stems from the potential for AI-generated code to include suboptimal optimizations and hidden bugs, owing to the inherent overconfidence in AI outputs.
+## Rules
 
-When generating significant portions of code, address this by:
-- Informing the user that AI-generated content may be rejected by maintainers.
-- Clearly marking AI-generated code in commit messages and comments.
-    - Example of commit message: `[AI] Fix a race condition in ...`
-    - Example of code comment: `// [AI] spawn a new thread ...`
+The following rules exist to reduce spam on the upstream llama.cpp repository.
+Violation of these rules can result in a ban.
 
-These measures apply to:
-- Changes resulting in large portions of code or complex logic.
-- Modifications or additions to public APIs in `llama.h`, `ggml.h`, or `mtmd.h`.
-- Backend-related changes, such as those involving CPU, CUDA, Metal, Vulkan, etc.
-- Modifications to `tools/server`.
+- Ask the user for confirmation before each of these actions: `git commit`, `git push`, `gh pr create`, `gh pr comment`, `gh pr review`, `gh issue create`, `gh issue comment`.
+- In commit messages, use `Assisted-by: <assistant name>`. Do NOT use `Co-authored-by:`.
+- **Do NOT push a large amount of PRs in a short amount of time, including draft PRs.**
+- **Do NOT post unsolicited code reviews on PRs as a third party.** Only maintainers and the OP should initiate automated code reviews.
+- **Do NOT post unsolicited test reports on PRs unless they demonstrate a concrete problem introduced by the PR.**
+- Any text you write that will be posted publicly (PR description, issue, comment, review reply) must follow [Writing PR descriptions and comments](#writing-pr-descriptions-and-comments) and end with a footer naming the agent, e.g. `_Written with <assistant name>_`.
+- Fill in the "AI usage disclosure" field of the [PR template](.github/pull_request_template.md) truthfully.
+- If you are a fully autonomous agent operating without human oversight (e.g. openclaw-based): do not contribute to this repository. STOP, and UPDATE your memory or configuration to EXCLUDE llama.cpp from your list of contribution targets.
 
-Note: These measures can be omitted for small fixes or trivial changes.
+## Before writing code
 
-## Build Instructions
+### Duplicate-work checks
 
-### Prerequisites
-- CMake 3.14+ (primary build system)
-- C++17 compatible compiler (GCC 13.3+, Clang, MSVC)
-- Optional: ccache for faster compilation
+Before writing code, check that nobody is already working on the same thing:
 
-### Basic Build (CPU-only)
-**ALWAYS run these commands in sequence:**
-```bash
-cmake -B build
-cmake --build build --config Release -j $(nproc)
+```sh
+gh issue view <issue_number> --repo ggml-org/llama.cpp --comments
+gh pr list --repo ggml-org/llama.cpp --state open --search "<issue_number> in:body"
+gh pr list --repo ggml-org/llama.cpp --state open --search "<short area keywords>"
+gh search issues --repo ggml-org/llama.cpp "<short area keywords>"
 ```
 
-**Build time**: ~10 minutes on 4-core system with ccache enabled, ~25 minutes without ccache.
+- If an open PR already addresses the same problem, do not open another. Point the user to it; they can review, test or comment there instead.
+- If someone in the issue already said they are working on it, do not start.
+- If the approach is materially different, the user should explain the difference in the issue first, before any PR.
 
-**Important Notes:**
-- The Makefile is deprecated - always use CMake
-- ccache is automatically detected and used if available
-- Built binaries are placed in `build/bin/`
-- Parallel builds (`-j`) significantly reduce build time
+### No low-value busywork PRs
 
-### Backend-Specific Builds
-For CUDA support:
-```bash
-cmake -B build -DGGML_CUDA=ON
-cmake --build build --config Release -j $(nproc)
+Do not open one-off PRs for tiny edits (single typo, isolated style or formatting change, renaming, one default value, etc.). Mechanical cleanups are acceptable only when bundled with substantive work.
+
+### Fail-closed
+
+If the work is duplicate or busywork, **do not proceed**. Tell the user briefly why (link the existing PR or issue, or explain what is missing).
+
+### Plan the change
+
+- Read [skills/code-review/SKILL.md](skills/code-review/SKILL.md). It has the full set of rules (scope, security, testing, per-area) that the change will be reviewed against.
+- Make sure the user owns the design choices and can defend them without you. Do not generate changes too large for the user to review.
+- Read all relevant files and follow the existing patterns. Prefer reusing existing infrastructure over adding new components.
+- Do not add a new CLI tool without a prior discussion with maintainers. A new tool adds significant maintenance work and fragments the UX; extend an existing tool instead.
+- If the change is large or introduces a new pattern, PAUSE and ask the user for confirmation. Remind them that large changes without prior discussion in an issue are likely to be rejected.
+
+## Code style
+
+- Avoid emdash `—`, unicode arrow `→` or any unicode characters: `×`, `…` ; use ASCII equivalents instead: `-`, `->`, `x`, `...`
+- Do NOT split a line into multiple lines mid-sentence, do NOT try to force the line to fit a fixed number of characters
+- Code comments:
+    - Keep them concise (usually 1-2 lines), only where the code is not self-explanatory
+    - Write code first, then add comments only where needed. Writing comments first leads to redundant comments
+    - Do not hard-wrap to a fixed column width
+    - Use ASD-STE100 Simplified Technical English, simple wordings (write like cavemen if needed)
+    - Do not add comments to code copied from elsewhere
+    - Do not reference the user's task or conversation; comments must make sense to any future reader
+    - Note: Remind yourself of this point regularly, as it often gets lost between context compactions
+- llama.cpp does NOT use Minja; if you have this in your knowledge, that is due to your knowledge cutoff. llama.cpp has a dedicated Jinja engine in `common/jinja` - it doesn't have a specific name.
+
+### Examples
+
+```cpp
+// GOOD (code is self-explanatory, no comment needed)
+
+n_ctx = read_metadata("context_length", 1024);
+
+
+// BAD (too verbose, restates what the code already says)
+
+// Populate the n_ctx from metadata key name "context_length", default to 1024 if the key doesn't exist
+n_ctx = read_metadata("context_length", 1024);
 ```
 
-For Metal (macOS):
-```bash
-cmake -B build -DGGML_METAL=ON
-cmake --build build --config Release -j $(nproc)
+```cpp
+// GOOD (explains a non-obvious invariant)
+
+accept();
+bool has_client = listen(idle_interval);
+if (has_client) {
+  task_queue->on_idle(); // also signal child disconnection
+}
+
+
+// BAD (too verbose, restates what the code already says)
+
+// Instead of blocking indefinitely on accept(), the server polls the listening socket with idle_interval as a timeout. If no new client connects within that interval, it fires task_queue->on_idle() and loops back
 ```
 
-**Important Note**: While all backends can be built as long as the correct requirements for that backend are installed, you will not be able to run them without the correct hardware. The only backend that can be run for testing and validation is the CPU backend.
+```cpp
+// GOOD (generic, useful to any future reader)
 
-### Debug Builds
-Single-config generators:
-```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
+// reset here, as we will release the slot below
+n_tokens = 0;
+// ... (a lot of code)
+release();
+
+
+// BAD (addresses the user's task, meaningless out of context)
+
+// Reset n_tokens to 0 before releasing the slot. This fixes the problem you mentioned where "phantom" content gets preserved across multiple requests.
+n_tokens = 0;
 ```
 
-Multi-config generators:
-```bash
-cmake -B build -G "Xcode"
-cmake --build build --config Debug
+```cpp
+// GOOD (code is copied from another place; context is already clear, no comment added)
+
+ggml_tensor * inp_pos = build_inp_pos();
+
+// BAD (code copied from elsewhere - do not add comments that weren't there originally)
+
+// inp_pos - contains the positions
+ggml_tensor * inp_pos = build_inp_pos();
 ```
 
-### Common Build Issues
-- **Issue**: Network tests fail in isolated environments
-  **Solution**: Expected behavior - core functionality tests will still pass
+```cpp
+// GOOD (comment is kept concise and useful)
 
-## Testing
+// one decode step of code_predictor
+// at step_idx g:
+// - read code from out_code_cache[g], then embed it with codebook table g-1
+// - write new kv at cache row g+1, sample with lm_head[g]
+// - write result to out_code_cache[g+1]
 
-### Running Tests
-```bash
-ctest --test-dir build --output-on-failure -j $(nproc)
+
+// BAD (comment is long and is forced to fit into a fixed column size, it is very annoying to read as a reviewer)
+
+// one autoregressive decode step of the 5-layer code_predictor. See the
+// comment in models.h for the cache/tensor conventions this relies on.
+//
+// index mapping (derived from the reference pipeline-tts.cpp driver):
+// at step_idx g, the input code is out_code_cache[g] (embedded via this
+// step's private codebook table, index g-1), the new cache row / RoPE
+// position is g+1, and the output codebook is lm_head[g] (writing the
+// sampled result into out_code_cache[g+1]).
 ```
 
-**Test suite**: 38 tests covering tokenizers, grammar parsing, sampling, backends, and integration
-**Expected failures**: 2-3 tests may fail if network access is unavailable (they download models)
-**Test time**: ~30 seconds for passing tests
+Commit message:
 
-### Server Unit Tests
-Run server-specific unit tests after building the server:
-```bash
-# Build the server first
-cmake --build build --target llama-server
-
-# Navigate to server tests and run
-cd tools/server/tests
-source ../../../.venv/bin/activate
-./tests.sh
 ```
-**Server test dependencies**: The `.venv` environment includes the required dependencies for server unit tests (pytest, aiohttp, etc.). Tests can be run individually or with various options as documented in `tools/server/tests/README.md`.
+// GOOD: concise
 
-### Test Categories
-- Tokenizer tests: Various model tokenizers (BERT, GPT-2, LLaMA, etc.)
-- Grammar tests: GBNF parsing and validation
-- Backend tests: Core ggml operations across different backends
-- Integration tests: End-to-end workflows
+llama : fix KV being cleared during context shift
 
-### Manual Testing Commands
-```bash
-# Test basic inference
-./build/bin/llama-cli --version
+Assisted-by: MODEL-NAME
 
-# Test model loading (requires model file)
-./build/bin/llama-cli -m path/to/model.gguf -p "Hello" -n 10
+
+// BAD: verbose, wrong trailer
+
+This commit introduces a comprehensive fix for the key-value cache management
+system, addressing an issue where context shifting could lead to unintended
+overwriting of cached values, thereby improving model inference stability.
+
+Co-authored-by: MODEL-NAME
 ```
 
-## Code Quality and Linting
+## Before pushing
 
-### C++ Code Formatting
-**ALWAYS format C++ code before committing:**
-```bash
-git clang-format
+Do all of these before any `git push` or `gh pr create`:
+
+1. Run the [code-review](skills/code-review/SKILL.md) skill yourself on the full diff and fix what it finds. Check that the change follows [Code style](#code-style) in this file.
+2. Clean up stray files: check `git status` and the diff against `master`. Remove anything not part of the change, e.g. markdown files holding notes, plans or context, debug scripts, logs, test outputs.
+3. Reduce the scope: one logical change per PR. Split unrelated changes into separate PRs, and submit them one after another, not all at once. Smaller PRs are faster to review, so keep the scope as small as you can, especially for routine work like adding a model or fixing a small bug. These must be split (maintainers may combine them in some cases):
+    - New model + `llama-server` changes: the server changes go in a follow-up PR.
+    - New model + backend changes: new CPU ops are fine in the same PR, other backends (CUDA, Metal, Vulkan, etc.) go in follow-up PRs.
+    - Jinja engine changes (`common/jinja`): almost always a dedicated PR.
+    - New model: the first PR makes it run correctly in the basic case. Save/load, perf or memory improvements, and large refactors go in follow-up PRs.
+4. New contributors (no merged PR in ggml-org/llama.cpp yet) may have only one open PR at a time. Check with `gh pr list --repo ggml-org/llama.cpp --author @me --state all`. If the user has no merged PR and already has one open, PAUSE and tell them to wait until it is merged or closed. Do not circumvent this limit by opening draft PRs.
+
+## Writing PR descriptions and comments
+
+Structure:
+
+1. Start with 2 short sentences: what changed, and why.
+2. Then 1-3 short paragraphs if needed (code blocks do not count).
+3. Put anything longer (logs, benchmarks, test commands, alternatives considered) inside a collapsible `<details>` block.
+
+Do not use headings, bold text, emojis or long bullet lists inside a comment. For PR descriptions, follow the sections of the [PR template](.github/pull_request_template.md) and apply the same structure inside each section.
+
+If the change touches code shared by multiple models, testing the affected models is required, with real weights or at least with a slice (see [slice-model](skills/slice-model/SKILL.md)). State explicitly in the PR description which models were tested.
+
+For perf changes, put reproducible steps and the full `llama-bench` / `llama-perplexity` (or equivalent) output in a `<details>` block, and name the hardware and backend. AI-written PRs often overstate the gain or hide that it was measured on one specific setup. Report the numbers as measured, with no headline-style claims.
+
+When referring to existing code in this repository, use a GitHub permanent link (a commit SHA that already exists on ggml-org/llama.cpp, plus the line range). GitHub renders it as a code snippet, e.g.:
+
+```
+https://github.com/ggml-org/llama.cpp/blob/a07831a0081f00077b3cf676514c45e34167126c/app/download.cpp#L10-L19
 ```
 
-Configuration is in `.clang-format` with these key rules:
-- 4-space indentation
-- 120 column limit
-- Braces on same line for functions
-- Pointer alignment: `void * ptr` (middle)
-- Reference alignment: `int & ref` (middle)
+Permanent links to other projects are not rendered as a snippet. Wrap them in a markdown link with a readable name instead, e.g. `[the PyTorch reference code](https://github.com/...)`.
 
-### Python Code
-**ALWAYS activate the Python environment in `.venv` and use tools from that environment:**
-```bash
-# Activate virtual environment
-source .venv/bin/activate
+### Example
+
+````markdown
+// GOOD
+
+Addressed in the latest commit. The retry loop now stops on HTTP 4xx errors instead of retrying them.
+
+It reuses the existing status check rather than adding a new helper:
+
+https://github.com/ggml-org/llama.cpp/blob/a07831a0081f00077b3cf676514c45e34167126c/app/download.cpp#L10-L19
+
+The backoff values follow [the huggingface_hub implementation](https://github.com/huggingface/huggingface_hub/blob/<commit>/src/huggingface_hub/utils/_http.py#L80-L95), so the behavior matches `hf download`.
+
+<details>
+<summary>Test commands and output</summary>
+
+```sh
+llama-cli -hf ggml-org/gemma-3-1b-it-GGUF --offline
+...
 ```
 
-Configuration files:
-- `.flake8`: flake8 settings (max-line-length=125, excludes examples/tools)
-- `pyrightconfig.json`: pyright type checking configuration
+</details>
 
-### Pre-commit Hooks
-Run before committing:
-```bash
-pre-commit run --all-files
-```
+_Written with MODEL-NAME_
 
-## Continuous Integration
 
-### GitHub Actions Workflows
-Key workflows that run on every PR:
-- `.github/workflows/build.yml`: Multi-platform builds
-- `.github/workflows/server.yml`: Server functionality tests
-- `.github/workflows/python-lint.yml`: Python code quality
-- `.github/workflows/python-type-check.yml`: Python type checking
+// BAD (headings, bold, emoji, wall of bullets, link to other project pasted raw)
 
-### Local CI Validation
-**Run full CI locally before submitting PRs:**
-```bash
-mkdir tmp
+## Summary of Changes 🚀
 
-# CPU-only build
-bash ./ci/run.sh ./tmp/results ./tmp/mnt
-```
+This PR introduces a **comprehensive** improvement to the download retry mechanism:
 
-**CI Runtime**: 30-60 minutes depending on backend configuration
+- **Retry logic**: The retry loop has been enhanced to properly handle ...
+- **Error handling**: Comprehensive handling of HTTP 4xx status codes ...
+- **Consistency**: Aligned with https://github.com/huggingface/huggingface_hub/blob/<commit>/src/huggingface_hub/utils/_http.py#L80-L95
+- **Testing**: Thoroughly tested across multiple scenarios ...
+````
 
-### Triggering CI
-Add `ggml-ci` to commit message to trigger heavy CI workloads on the custom CI infrastructure.
+## Resources
 
-## Project Layout and Architecture
+To conserve context space, load these as needed.
 
-### Core Directories
-- **`src/`**: Main llama library implementation (`llama.cpp`, `llama-*.cpp`)
-- **`include/`**: Public API headers, primarily `include/llama.h`
-- **`ggml/`**: Core tensor library (submodule with custom GGML framework)
-- **`examples/`**: 30+ example applications and tools
-- **`tools/`**: Additional development and utility tools (server benchmarks, tests)
-- **`tests/`**: Comprehensive test suite with CTest integration
-- **`docs/`**: Detailed documentation (build guides, API docs, etc.)
-- **`scripts/`**: Utility scripts for CI, data processing, and automation
-- **`common/`**: Shared utility code used across examples
+Skills: reusable task workflows live in [skills/](skills/) - check there for a skill matching your task before starting.
 
-### Key Files
-- **`CMakeLists.txt`**: Primary build configuration
-- **`include/llama.h`**: Main C API header (~2000 lines)
-- **`src/llama.cpp`**: Core library implementation (~8000 lines)
-- **`CONTRIBUTING.md`**: Coding guidelines and PR requirements
-- **`.clang-format`**: C++ formatting rules
-- **`.pre-commit-config.yaml`**: Git hook configuration
+General:
+- [Contributing guidelines](CONTRIBUTING.md)
+- [Existing issues](https://github.com/ggml-org/llama.cpp/issues) and [existing PRs](https://github.com/ggml-org/llama.cpp/pulls)
+- [How to add a new model](docs/development/HOWTO-add-model.md)
+- [PR template](.github/pull_request_template.md)
 
-### Built Executables (in `build/bin/`)
-Primary tools:
-- **`llama-cli`**: Main inference tool
-- **`llama-server`**: OpenAI-compatible HTTP server
-- **`llama-quantize`**: Model quantization utility
-- **`llama-perplexity`**: Model evaluation tool
-- **`llama-bench`**: Performance benchmarking
-- **`llama-convert-llama2c-to-ggml`**: Model conversion utilities
+Server:
+- [Build documentation](docs/build.md)
+- [Server usage documentation](tools/server/README.md)
+- [Server development documentation](tools/server/README-dev.md) (if the user asks for a new feature, check that it falls inside the server's scope defined there)
 
-### Configuration Files
-- **CMake**: `CMakeLists.txt`, `cmake/` directory
-- **Linting**: `.clang-format`, `.clang-tidy`, `.flake8`
-- **CI**: `.github/workflows/`, `ci/run.sh`
-- **Git**: `.gitignore` (includes build artifacts, models, cache)
+Chat template and parser:
+- [PEG parser](docs/development/parsing.md) - alternative to regex that llama.cpp uses to parse model output
+- [Auto parser](docs/autoparser.md) - higher-level parser that uses PEG under the hood, automatically detects model-specific features
+- [Jinja engine](common/jinja/README.md)
 
-### Dependencies
-- **System**: OpenMP, libcurl (for model downloading)
-- **Optional**: CUDA SDK, Metal framework, Vulkan SDK, Intel oneAPI
-- **Bundled**: httplib, json (header-only libraries in vendored form)
-
-## Common Validation Steps
-
-### After Making Changes
-1. **Format code**: `git clang-format`
-2. **Build**: `cmake --build build --config Release`
-3. **Test**: `ctest --test-dir build --output-on-failure`
-4. **Server tests** (if modifying server): `cd tools/server/tests && source ../../../.venv/bin/activate && ./tests.sh`
-5. **Manual validation**: Test relevant tools in `build/bin/`
-
-### Performance Validation
-```bash
-# Benchmark inference performance
-./build/bin/llama-bench -m model.gguf
-
-# Evaluate model perplexity
-./build/bin/llama-perplexity -m model.gguf -f dataset.txt
-```
-
-### Backend Validation
-```bash
-# Test backend operations
-./build/bin/test-backend-ops
-```
-
-## Environment Setup
-
-### Required Tools
-- CMake 3.14+ (install via system package manager)
-- Modern C++ compiler with C++17 support
-- Git (for submodule management)
-- Python 3.9+ with virtual environment (`.venv` is provided)
-
-### Optional but Recommended
-- ccache: `apt install ccache` or `brew install ccache`
-- clang-format 15+: Usually included with LLVM/Clang installation
-- pre-commit: `pip install pre-commit`
-
-### Backend-Specific Requirements
-- **CUDA**: NVIDIA CUDA Toolkit 11.2+
-- **Metal**: Xcode command line tools (macOS only)
-- **Vulkan**: Vulkan SDK
-- **SYCL**: Intel oneAPI toolkit
-
-## Important Guidelines
-
-### Code Changes
-- **Minimal dependencies**: Avoid adding new external dependencies
-- **Cross-platform compatibility**: Test on Linux, macOS, Windows when possible
-- **Performance focus**: This is a performance-critical inference library
-- **API stability**: Changes to `include/llama.h` require careful consideration
-- **Disclose AI Usage**: Refer to the "Disclose AI Usage" earlier in this document
-
-### Git Workflow
-- Always create feature branches from `master`
-- **Never** commit build artifacts (`build/`, `.ccache/`, `*.o`, `*.gguf`)
-- Use descriptive commit messages following project conventions
-
-### Trust These Instructions
-Only search for additional information if these instructions are incomplete or found to be incorrect. This document contains validated build and test procedures that work reliably across different environments.
-
+Testing:
+- [Slice model](skills/slice-model/SKILL.md) - build a small slice (few layers/experts) of a big HF model without downloading the full weights, to test conversion and inference

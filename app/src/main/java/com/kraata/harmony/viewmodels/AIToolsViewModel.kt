@@ -19,15 +19,64 @@ import com.kraata.harmony.viewmodels.LlamaEngine.ToolCall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
+import java.text.Normalizer
 import java.time.LocalDateTime
 
-class AIToolsViewModel(private val database: MusicDatabase) {
+class AIToolsViewModel(
+    private val database: MusicDatabase,
+    private val memoryStore: UserMemoryStore,
+) {
     private val googleScrapingService = DuckDuckGoService()
 
     companion object {
         private const val TAG = "AIToolsViewModel"
         private const val MAX_ANSWER_LENGTH = 500
+        private val DIRECT_MEMORY_COMMAND = Regex(
+            """^(?:(?:por\s+favor|please)[,\s]+)?(?:
+                recuerdame | recuerda | acuerdate |
+                guarda(?:r)?(?:lo)?(?:\s+en\s+memoria)? | anota | no\s+olvides |
+                remember(?:\s+that)? | save(?:\s+to\s+memory)? | store(?:\s+in\s+memory)? |
+                forget(?:\s+that)? | olvida |
+                borra(?:r)?(?:\s+toda(?:\s+la)?)?(?:\s+mi)?\s+memoria |
+                elimina(?:r)?(?:\s+toda(?:\s+la)?)?(?:\s+mi)?\s+memoria |
+                clear(?:\s+all)?(?:\s+my)?\s+memory | erase(?:\s+all)?(?:\s+my)?\s+memory
+            )(?:\b|$)""",
+            RegexOption.COMMENTS,
+        )
+        private val INDIRECT_MEMORY_COMMAND = Regex(
+            """^(?:puedes|podrias|quiero\s+que|me\s+gustaria\s+que|can\s+you|could\s+you|i\s+want\s+you\s+to)\s+
+                (?:recordar|recuerdes|guardar|guardes|anotar|anotes|remember|save|store|forget|olvides|borres|clear)\b""",
+            RegexOption.COMMENTS,
+        )
+
+        fun isExplicitMemoryRequest(message: String): Boolean {
+            val normalized = Normalizer.normalize(message.lowercase(), Normalizer.Form.NFD)
+                .replace(Regex("\\p{Mn}+"), "")
+                .trimStart { it.isWhitespace() || it in "¿¡,.;:" }
+            return DIRECT_MEMORY_COMMAND.containsMatchIn(normalized) ||
+                INDIRECT_MEMORY_COMMAND.containsMatchIn(normalized)
+        }
+
+        fun authorizesMemoryTool(message: String, tool: String): Boolean {
+            if (!isExplicitMemoryRequest(message)) return false
+            val normalized = Normalizer.normalize(message.lowercase(), Normalizer.Form.NFD)
+                .replace(Regex("\\p{Mn}+"), "")
+            val forgetting = Regex("\\b(?:olvida|olvides|forget)\\b").containsMatchIn(normalized)
+            val clearing = Regex("\\b(?:borra|borrar|borres|elimina|eliminar|clear|erase)\\b").containsMatchIn(normalized)
+            return when (tool) {
+                "remember_user_fact" -> !forgetting && !clearing
+                "forget_user_fact" -> forgetting && !clearing
+                "clear_user_memory" -> clearing && Regex("\\b(?:toda|todos|all)\\b").containsMatchIn(normalized)
+                else -> false
+            }
+        }
     }
+
+    fun rememberUserFact(fact: String) = memoryStore.remember(fact)
+
+    fun forgetUserFact(fact: String) = memoryStore.forget(fact)
+
+    fun clearUserMemory() = memoryStore.clear()
 
     fun isToolCall(response: String): Boolean {
         val cleaned = response
@@ -63,8 +112,14 @@ class AIToolsViewModel(private val database: MusicDatabase) {
     }
 
     fun getDateInfo(): String {
-        val today = java.time.LocalDate.now()
-        return "Internet OK – fecha: $today"
+        val fecha = java.time.LocalDate.now()
+            .format(
+                java.time.format.DateTimeFormatter.ofPattern(
+                    "EEEE d 'de' MMMM 'de' yyyy",
+                    java.util.Locale("es")
+                )
+            )
+        return "Hoy es ${fecha.replaceFirstChar { it.uppercaseChar() }}."
     }
 
     suspend fun getInternetInfo(query: String): String = withContext(Dispatchers.IO) {

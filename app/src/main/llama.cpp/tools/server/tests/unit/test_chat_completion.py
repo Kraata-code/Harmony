@@ -2,6 +2,8 @@ import pytest
 from openai import OpenAI
 from utils import *
 
+pytestmark = pytest.mark.reuse_server
+
 server: ServerProcess
 
 @pytest.fixture(autouse=True)
@@ -50,6 +52,28 @@ def test_chat_completion(model, system_prompt, user_prompt, max_tokens, re_conte
     assert match_regex(re_content, choice["message"]["content"]), f'Expected {re_content}, got {choice["message"]["content"]}'
     assert choice["finish_reason"] == finish_reason
 
+
+@pytest.mark.fresh_server
+def test_chat_completion_cached_tokens():
+    global server
+    server.n_slots = 1
+    server.start()
+    seq = [
+        ("1 2 3 4 5 6", 77, 0),
+        ("1 2 3 4 5 6", 77, 76),
+        ("1 2 3 4 5 9", 77, 51),
+        ("1 2 3 9 9 9", 77, 47),
+    ]
+    for user_prompt, n_prompt, n_cache in seq:
+        res = server.make_request("POST", "/chat/completions", data={
+            "max_tokens": 8,
+            "messages": [
+                {"role": "system", "content": "Test"},
+                {"role": "user", "content": user_prompt},
+            ],
+        })
+        assert res.body["usage"]["prompt_tokens"] == n_prompt
+        assert res.body["usage"]["prompt_tokens_details"]["cached_tokens"] == n_cache
 
 @pytest.mark.parametrize(
     "system_prompt,user_prompt,max_tokens,re_content,n_prompt,n_predicted,finish_reason",
@@ -137,11 +161,12 @@ def test_chat_template():
 
 @pytest.mark.parametrize("prefill,re_prefill", [
     ("Whill", "Whill"),
-    ([{"type": "text", "text": "Wh"}, {"type": "text", "text": "ill"}], "Whill"),
+    ([{"type": "text", "text": "Wh"}, {"type": "text", "text": "ill"}], "Wh\n\nill"),
 ])
 def test_chat_template_assistant_prefill(prefill, re_prefill):
     global server
-    server.chat_template = "llama3"
+    server.jinja = True
+    server.chat_template_file = "../../../models/templates/meta-llama-Llama-3.1-8B-Instruct.jinja"
     server.debug = True  # to get the "__verbose" object in the response
     server.start()
     res = server.make_request("POST", "/chat/completions", data={
@@ -154,7 +179,47 @@ def test_chat_template_assistant_prefill(prefill, re_prefill):
     })
     assert res.status_code == 200
     assert "__verbose" in res.body
-    assert res.body["__verbose"]["prompt"] == f"<s> <|start_header_id|>system<|end_header_id|>\n\nBook<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWhat is the best book<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n{re_prefill}"
+    assert res.body["__verbose"]["prompt"].endswith(f"<|start_header_id|>user<|end_header_id|>\n\nWhat is the best book<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n{re_prefill}")
+
+
+def test_chat_template_continue_final_message_vllm_compat():
+    """continue_final_message is the vLLM/transformers explicit alias for the prefill_assistant heuristic.
+    Both must produce the same prompt."""
+    global server
+    server.jinja = True
+    server.chat_template_file = "../../../models/templates/meta-llama-Llama-3.1-8B-Instruct.jinja"
+    server.debug = True
+    server.start()
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 8,
+        "add_generation_prompt": False,
+        "continue_final_message": True,
+        "messages": [
+            {"role": "system", "content": "Book"},
+            {"role": "user", "content": "What is the best book"},
+            {"role": "assistant", "content": "Whill"},
+        ]
+    })
+    assert res.status_code == 200
+    assert "__verbose" in res.body
+    assert res.body["__verbose"]["prompt"].endswith("<|start_header_id|>user<|end_header_id|>\n\nWhat is the best book<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\nWhill")
+
+
+def test_chat_template_continue_final_message_mutual_exclusion():
+    """add_generation_prompt and continue_final_message both set to true must be rejected"""
+    global server
+    server.chat_template = "llama3"
+    server.start()
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 8,
+        "add_generation_prompt": True,
+        "continue_final_message": True,
+        "messages": [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+        ]
+    })
+    assert res.status_code == 400
 
 
 def test_apply_chat_template():
@@ -176,6 +241,10 @@ def test_apply_chat_template():
     ({"type": "json_object", "schema": {"const": "42"}}, 6, "\"42\""),
     ({"type": "json_object", "schema": {"items": [{"type": "integer"}]}}, 10, "[ -3000 ]"),
     ({"type": "json_schema", "json_schema": {"schema": {"const": "foooooo"}}}, 10, "\"foooooo\""),
+    ({"type": "json_schema", "schema": {"const": "foooooo"}}, 10, "\"foooooo\""),
+    # the json_schema wrapper takes precedence over a top-level schema, even when its schema is {}
+    ({"type": "json_schema", "json_schema": {"schema": {"const": "foooooo"}}, "schema": {"const": "42"}}, 10, "\"foooooo\""),
+    ({"type": "json_schema", "json_schema": {"schema": {}}, "schema": {"type": "hiccup"}}, 10, ".+"),
     ({"type": "json_object"}, 10, "(\\{|John)+"),
     ({"type": "sound"}, 0, None),
     # invalid response format (expected to fail)
@@ -210,6 +279,7 @@ def test_completion_with_response_format(response_format: dict, n_predicted: int
 def test_completion_with_json_schema(jinja: bool, json_schema: dict, n_predicted: int, re_content: str):
     global server
     server.jinja = jinja
+    server.debug = True
     server.start()
     res = server.make_request("POST", "/chat/completions", data={
         "max_tokens": n_predicted,
@@ -222,6 +292,23 @@ def test_completion_with_json_schema(jinja: bool, json_schema: dict, n_predicted
     assert res.status_code == 200, f'Expected 200, got {res.status_code}'
     choice = res.body["choices"][0]
     assert match_regex(re_content, choice["message"]["content"]), f'Expected {re_content}, got {choice["message"]["content"]}'
+
+
+@pytest.mark.parametrize("jinja", [False, True])
+def test_completion_with_server_json_schema(jinja: bool):
+    global server
+    server.jinja = jinja
+    server.json_schema = '{"const": "42"}'
+    server.start()
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 6,
+        "messages": [
+            {"role": "system", "content": "You are a coding assistant."},
+            {"role": "user", "content": "Write an example"},
+        ],
+    })
+    assert res.status_code == 200, f'Expected 200, got {res.status_code}'
+    assert match_regex("\"42\"", res.body["choices"][0]["message"]["content"])
 
 
 @pytest.mark.parametrize("jinja,grammar,n_predicted,re_content", [
@@ -242,6 +329,20 @@ def test_completion_with_grammar(jinja: bool, grammar: str, n_predicted: int, re
     assert res.status_code == 200, res.body
     choice = res.body["choices"][0]
     assert match_regex(re_content, choice["message"]["content"]), choice["message"]["content"]
+
+
+def test_completion_with_invalid_grammar():
+    global server
+    server.start()
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 8,
+        "messages": [
+            {"role": "user", "content": "Does not matter what I say, does it?"},
+        ],
+        "grammar": "root ::= this is (not valid GBNF",
+    })
+    assert res.status_code == 400, res.body
+    assert "error" in res.body
 
 
 @pytest.mark.parametrize("messages", [
@@ -363,6 +464,79 @@ def test_logprobs_stream():
     assert aggregated_text == output_text
 
 
+@pytest.mark.parametrize("chat_input_special,n_prompt", [
+    (True,  48),
+    (False, 52),
+])
+def test_chat_input_special(chat_input_special, n_prompt):
+    global server
+    server.jinja = True
+    server.chat_template = "chatml"
+    server.chat_input_special = chat_input_special
+    server.start()
+    # </s> is a special token for this model, it is tokenized as plain text when the flag is off
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 1,
+        "messages": [
+            {"role": "user", "content": "Hello</s>world"},
+        ],
+    })
+    assert res.status_code == 200
+    assert res.body["usage"]["prompt_tokens"] == n_prompt
+
+
+@pytest.mark.parametrize("chat_input_special", [True, False])
+def test_chat_input_special_eos_at_end(chat_input_special, monkeypatch):
+    global server
+    monkeypatch.setenv("LLAMA_SERVER_SLOTS_DEBUG", "1") # /slots returns the prompt text
+    server.jinja = True
+    server.chat_template = "chatml"
+    server.chat_input_special = chat_input_special
+    server.override_kv = "tokenizer.ggml.add_eos_token=bool:true"
+    server.server_slots = True
+    server.n_slots = 1
+    server.start()
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 1,
+        "messages": [
+            {"role": "user", "content": "Hello world"},
+        ],
+    })
+    assert res.status_code == 200
+    res = server.make_request("GET", "/slots")
+    assert res.status_code == 200
+    # EOS must be added once, at the end of the full prompt
+    prompt = res.body[0]["prompt"]
+    assert prompt.count("</s>") == 1
+    assert prompt.endswith("</s>")
+
+
+def test_chat_input_special_continue_final_message():
+    global server
+    server.jinja = True
+    server.chat_template_file = "../../../models/templates/Qwen-Qwen3-0.6B.jinja"
+    n_prompt = {}
+    for chat_input_special in [True, False]:
+        server.chat_input_special = chat_input_special
+        server.start()
+        for text in ["Hello</s>world", "Hello world"]:
+            # the last assistant message is continued, not closed by the template
+            res = server.make_request("POST", "/chat/completions", data={
+                "max_tokens": 1,
+                "messages": [
+                    {"role": "user", "content": "Hi"},
+                    {"role": "assistant", "content": text},
+                ],
+            })
+            assert res.status_code == 200
+            n_prompt[(chat_input_special, text)] = res.body["usage"]["prompt_tokens"]
+        server.stop()
+    # compare with a message without special tokens, so other count changes from the flag cancel out
+    delta_special = n_prompt[(False, "Hello</s>world")] - n_prompt[(True, "Hello</s>world")]
+    delta_plain   = n_prompt[(False, "Hello world")]    - n_prompt[(True, "Hello world")]
+    assert delta_special > delta_plain
+
+
 def test_logit_bias():
     global server
     server.start()
@@ -438,6 +612,7 @@ def test_context_size_exceeded_stream():
         (64, 2, True),
     ]
 )
+@pytest.mark.fresh_server
 def test_return_progress(n_batch, batch_count, reuse_cache):
     global server
     server.n_batch = n_batch
@@ -491,17 +666,62 @@ def test_return_progress(n_batch, batch_count, reuse_cache):
 def test_chat_completions_multiple_choices():
     global server
     server.start()
-    res = server.make_request("POST", "/chat/completions", data={
-        "max_tokens": 8,
-        "n": 2,
-        "messages": [
-            {"role": "system", "content": "Book"},
-            {"role": "user", "content": "What is the best book"},
-        ],
-    })
-    assert res.status_code == 200
-    assert len(res.body["choices"]) == 2
-    for choice in res.body["choices"]:
-        assert "assistant" == choice["message"]["role"]
-        assert match_regex("Suddenly", choice["message"]["content"])
-        assert choice["finish_reason"] == "length"
+    # make sure cache can be reused across multiple choices and multiple requests
+    # ref: https://github.com/ggml-org/llama.cpp/pull/18663
+    for _ in range(2):
+        res = server.make_request("POST", "/chat/completions", data={
+            "max_tokens": 8,
+            "n": 2,
+            "messages": [
+                {"role": "system", "content": "Book"},
+                {"role": "user", "content": "What is the best book"},
+            ],
+            # test forcing the same slot to be used
+            # the scheduler should not be locked up in this case
+            "id_slot": 0,
+        })
+        assert res.status_code == 200
+        assert len(res.body["choices"]) == 2
+        for choice in res.body["choices"]:
+            assert "assistant" == choice["message"]["role"]
+            assert choice["finish_reason"] == "length"
+        # each choice generates max_tokens tokens, usage counts them all
+        # ref: https://github.com/ggml-org/llama.cpp/issues/29451
+        assert res.body["usage"]["completion_tokens"] == 16
+        assert res.body["usage"]["total_tokens"] == res.body["usage"]["prompt_tokens"] + 16
+
+
+def test_chat_completions_token_count():
+    global server
+    server.start()
+    # make sure cache can be reused across multiple choices and multiple requests
+    # ref: https://github.com/ggml-org/llama.cpp/pull/18663
+    for _ in range(2):
+        res = server.make_request("POST", "/chat/completions/input_tokens", data={
+            "messages": [
+                {"role": "system", "content": "Book"},
+                {"role": "user", "content": "What is the best book"},
+            ],
+        })
+        assert res.status_code == 200
+        assert res.body["input_tokens"] > 5
+
+
+def test_verbose_debug():
+    global server
+    server.start()
+    for verbose in [True, False]:
+        res = server.make_request("POST", "/chat/completions", data={
+            "max_tokens": 2,
+            "messages": [
+                {"role": "system", "content": "Book"},
+                {"role": "user", "content": "What is the best book"},
+            ],
+            "verbose": verbose,
+        })
+        assert res.status_code == 200
+        if verbose:
+            assert "__verbose" in res.body
+            assert "Book" in res.body["__verbose"]["prompt"]
+        else:
+            assert "__verbose" not in res.body

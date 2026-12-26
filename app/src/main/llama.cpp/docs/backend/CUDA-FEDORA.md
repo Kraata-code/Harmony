@@ -110,7 +110,7 @@ ls: cannot access '/usr/lib64/libcuda.so.1': No such file or directory
 ```
 
 **Explanation:**
-The host dose not supply the CUDA drivers, **install them now:**
+The host does not supply the CUDA drivers, **install them now:**
 
 #### Install the Nvidia Driver Libraries on Guest:
 
@@ -270,7 +270,7 @@ You have successfully set up CUDA on Fedora within a toolbox environment using t
 
 ---
 
-**Disclaimer:** Manually installing and modifying system packages can lead to instability of the container. The above steps are provided as a guideline and may need adjustments based on your specific system configuration. Always back up important data before making significant system changes, especially as your home folder is writable and shared with he toolbox.
+**Disclaimer:** Manually installing and modifying system packages can lead to instability of the container. The above steps are provided as a guideline and may need adjustments based on your specific system configuration. Always back up important data before making significant system changes, especially as your home folder is writable and shared with the toolbox.
 
 **Acknowledgments:** Special thanks to the Fedora community and NVIDIA documentation for providing resources that assisted in creating this guide.
 

@@ -96,6 +96,10 @@ ChatMessage(
 ➕ Agregar artistas a una playlist
    • "Agrega canciones de Metallica a la playlist Rock"
 
+🧠 Memoria personal
+   • "Recuerda que prefiero respuestas breves"
+   • "Olvida que me gusta el jazz"
+
 ¡Prueba con cualquiera de estos ejemplos! 🚀""",
     isFromMe = false
 ),
@@ -193,7 +197,7 @@ ChatMessage(
                 _isLoading.value = true
                 _errorMessage.value = null
 
-                Log.d(TAG, "Generating response for: ${text.take(50)}...")
+                Log.d(TAG, "Generating response")
 
                 // Generar respuesta con límite optimizado
                 val response = withContext(Dispatchers.IO) {

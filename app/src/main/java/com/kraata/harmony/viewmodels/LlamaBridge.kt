@@ -26,9 +26,12 @@ class LlamaBridge {
      * Initialize the LLM model from file
      * @param path Absolute path to the GGUF model file
      * @param contextLength Requested context length (tokens)
+     * @param userMemory User-approved profile facts for this session
      * @return true if initialization successful, false otherwise
      */
-    external fun initModel(path: String, contextLength: Int): Boolean
+    external fun initModel(path: String, contextLength: Int, userMemory: String): Boolean
+
+    external fun setUserMemory(userMemory: String): Boolean
 
     /**
      * Generate text based on a prompt
