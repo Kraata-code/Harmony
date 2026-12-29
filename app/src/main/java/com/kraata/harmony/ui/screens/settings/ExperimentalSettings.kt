@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -100,6 +101,7 @@ fun ExperimentalSettings(
     scrollBehavior: TopAppBarScrollBehavior,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val coroutineScope = rememberCoroutineScope()
     val database = LocalDatabase.current
     val haptic = LocalHapticFeedback.current
@@ -233,7 +235,7 @@ fun ExperimentalSettings(
                 title = { Text("DEBUG: Force local to remote artist migration NOW") },
                 icon = { Icon(Icons.Rounded.Backup, null) },
                 onClick = {
-                    Toast.makeText(context, context.getString(R.string.scanner_ytm_link_start), Toast.LENGTH_SHORT)
+                    Toast.makeText(context, resources.getString(R.string.scanner_ytm_link_start), Toast.LENGTH_SHORT)
                         .show()
                     coroutineScope.launch(lmScannerCoroutine) {
                         val scanner = LocalMediaScanner.getScanner(context, ScannerImpl.TAGLIB, SCANNER_OWNER_LM)
@@ -241,7 +243,7 @@ fun ExperimentalSettings(
                         scanner.localToRemoteArtist(database)
                         Toast.makeText(
                             context,
-                            context.getString(R.string.scanner_ytm_link_success),
+                            resources.getString(R.string.scanner_ytm_link_success),
                             Toast.LENGTH_SHORT
                         ).show()
                     }

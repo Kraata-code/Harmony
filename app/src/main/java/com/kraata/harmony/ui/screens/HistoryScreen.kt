@@ -65,6 +65,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -130,6 +131,7 @@ fun HistoryScreen(
     val database = LocalDatabase.current
     val density = LocalDensity.current
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val menuState = LocalMenuState.current
     val playerConnection = LocalPlayerConnection.current ?: return
@@ -184,10 +186,10 @@ fun HistoryScreen(
 
     fun dateAgoToString(dateAgo: DateAgo): String {
         return when (dateAgo) {
-            DateAgo.Today -> context.getString(R.string.today)
-            DateAgo.Yesterday -> context.getString(R.string.yesterday)
-            DateAgo.ThisWeek -> context.getString(R.string.this_week)
-            DateAgo.LastWeek -> context.getString(R.string.last_week)
+            DateAgo.Today -> resources.getString(R.string.today)
+            DateAgo.Yesterday -> resources.getString(R.string.yesterday)
+            DateAgo.ThisWeek -> resources.getString(R.string.this_week)
+            DateAgo.LastWeek -> resources.getString(R.string.last_week)
             is DateAgo.Other -> dateAgo.date.format(DateTimeFormatter.ofPattern("yyyy/MM"))
         }
     }
@@ -414,7 +416,7 @@ fun HistoryScreen(
                                             } else {
                                                 playerConnection.playQueue(
                                                     ListQueue(
-                                                        title = context.getString(R.string.queue_remote_history),
+                                                        title = resources.getString(R.string.queue_remote_history),
                                                         items = section.songs.map { it.toMediaMetadata() }
                                                     )
                                                 )
@@ -485,7 +487,7 @@ fun HistoryScreen(
                                 } else {
                                     playerConnection.playQueue(
                                         ListQueue(
-                                            title = "${context.getString(R.string.queue_local_history)}: ${
+                                            title = "${resources.getString(R.string.queue_local_history)}: ${
                                                 dateAgoToString(dateAgo)
                                             }",
                                             items = eventsGroup.map { it.song.toMediaMetadata() },
