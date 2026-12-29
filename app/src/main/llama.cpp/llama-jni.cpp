@@ -135,6 +135,9 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_initModel(
         context_params.n_threads = thread_config.decode_threads;
         context_params.n_threads_batch = thread_config.prefill_threads;
         context_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        // KV de atencion en Q8_0: recorta la RAM del cache (~2x vs F16); requiere flash-attn activo
+        context_params.type_k = GGML_TYPE_Q8_0;
+        context_params.type_v = GGML_TYPE_Q8_0;
 
         LOGI("Parámetros de contexto:");
         LOGI("  n_ctx=%u n_batch=%u n_ubatch=%u",

@@ -153,11 +153,12 @@ ThreadConfig detectThreadConfig() {
             }
 
             config.decode_threads = std::clamp(decode_threads, 1, config.online_cpu_count);
-            config.prefill_threads = std::clamp(
-                    std::max(config.decode_threads, config.online_cpu_count),
-                    1,
-                    config.online_cpu_count
-            );
+            // El prefill es compute-bound: en big.LITTLE usa el cluster rapido
+            // (los cores lentos son cuello de botella); si tiene 1 core, todos.
+            config.prefill_threads = config.decode_threads >= 2
+                    ? config.decode_threads
+                    : config.online_cpu_count;
+            config.prefill_threads = std::clamp(config.prefill_threads, 1, config.online_cpu_count);
             return config;
         }
     }

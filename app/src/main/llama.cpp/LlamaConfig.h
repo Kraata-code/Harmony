@@ -10,7 +10,8 @@ constexpr int DEFAULT_CONTEXT_TOKENS = 4096;
 constexpr int MIN_CONTEXT_TOKENS = 1024;
 constexpr int MAX_CONTEXT_TOKENS = 16384;
 constexpr int N_BATCH = 512;
-constexpr int N_UBATCH = 512;
+// UBATCH 256: buffer de computo ~256 MB vs ~511 MB; el prefill corto no se ve afectado
+constexpr int N_UBATCH = 256;
 constexpr int MAX_CPU_SCAN = 64;
 constexpr int TRUNCATION_NOTE_HEADROOM = 32;
 

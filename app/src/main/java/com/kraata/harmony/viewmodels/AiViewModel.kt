@@ -32,7 +32,7 @@ class AiViewModel @Inject constructor(private val database: MusicDatabase) : Vie
         const val TAG = "AiViewModel"
 
         // Límite de tokens optimizado para respuestas rápidas
-        const val MAX_TOKENS_PER_RESPONSE = 80
+        const val MAX_TOKENS_PER_RESPONSE = 120
     }
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
