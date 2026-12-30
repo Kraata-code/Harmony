@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,9 @@
 #include "llama.h"
 
 static std::unique_ptr<LlamaContext> g_llama_context;
+// Serializes access to the global context. Concurrent init/generate/release
+// must not overlap, or one thread frees tensors while another decodes them.
+static std::mutex g_llama_mutex;
 
 extern "C" {
 
@@ -55,19 +59,28 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_initModel(
         JNIEnv * env,
         jobject /* thiz */,
         jstring modelPath,
-        jint contextLength
+        jint contextLength,
+        jstring userMemory
 ) {
     if (!g_runtime_initialized) {
         LOGE("initModel llamado antes de initRuntime");
         return JNI_FALSE;
     }
 
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         const char * path = env->GetStringUTFChars(modelPath, nullptr);
         const std::string model_path = path != nullptr ? path : "";
         if (path != nullptr) {
             env->ReleaseStringUTFChars(modelPath, path);
         }
+
+        const char * memory = env->GetStringUTFChars(userMemory, nullptr);
+        if (memory == nullptr) {
+            return JNI_FALSE;
+        }
+        const std::string user_memory = memory;
+        env->ReleaseStringUTFChars(userMemory, memory);
 
         if (g_llama_context) {
             LOGW("Limpiando contexto previo antes de cargar un nuevo modelo");
@@ -106,6 +119,8 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_initModel(
             return JNI_FALSE;
         }
 
+        const llama_vocab * vocab = llama_model_get_vocab(model);
+
         const int requested_ctx = contextLength > 0
                                   ? static_cast<int>(contextLength)
                                   : Config::DEFAULT_CONTEXT_TOKENS;
@@ -125,6 +140,9 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_initModel(
         context_params.n_threads = thread_config.decode_threads;
         context_params.n_threads_batch = thread_config.prefill_threads;
         context_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        // KV de atencion en Q8_0: recorta la RAM del cache (~2x vs F16); requiere flash-attn activo
+        context_params.type_k = GGML_TYPE_Q8_0;
+        context_params.type_v = GGML_TYPE_Q8_0;
 
         LOGI("Parámetros de contexto:");
         LOGI("  n_ctx=%u n_batch=%u n_ubatch=%u",
@@ -154,19 +172,18 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_initModel(
 
         llama_sampler_chain_add(
                 sampler,
-                llama_sampler_init_penalties(64, 1.05f, 0.0f, 0.0f)
+                llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f)
         );
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9f, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_min_p(0.15f, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.3f));
-        llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        // Greedy: el modelo Harmy se validó con temperature=0 (benchmark). Muestrear
+        // rompía decisiones críticas de primer token (¿JSON de herramienta o "No tengo...?").
+        llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
 
         g_llama_context = std::make_unique<LlamaContext>();
         g_llama_context->model = model;
         g_llama_context->ctx = ctx;
         g_llama_context->sampler = sampler;
         g_llama_context->thread_config = thread_config;
+        g_llama_context->user_memory = user_memory;
         g_llama_context->conversation_manager =
                 std::make_unique<ConversationManager>(static_cast<int>(llama_n_ctx(ctx)));
 
@@ -186,6 +203,47 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_initModel(
     }
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_kraata_harmony_viewmodels_LlamaBridge_setUserMemory(
+        JNIEnv * env,
+        jobject /* thiz */,
+        jstring userMemory
+) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    if (!g_llama_context || !g_llama_context->isValid()) {
+        return JNI_FALSE;
+    }
+
+    const char * memory = env->GetStringUTFChars(userMemory, nullptr);
+    if (memory == nullptr) {
+        return JNI_FALSE;
+    }
+    const std::string updated_memory = memory;
+    env->ReleaseStringUTFChars(userMemory, memory);
+
+    auto & llama_context = *g_llama_context;
+    const std::string previous_memory = llama_context.user_memory;
+    try {
+        llama_context.user_memory = updated_memory;
+        if (prepareSessionState(llama_context)) {
+            return JNI_TRUE;
+        }
+
+        llama_context.user_memory = previous_memory;
+        prepareSessionState(llama_context);
+        return JNI_FALSE;
+    } catch (const std::exception & e) {
+        LOGE("No se pudo actualizar la memoria del usuario: %s", e.what());
+        llama_context.user_memory = previous_memory;
+        try {
+            prepareSessionState(llama_context);
+        } catch (const std::exception & restore_error) {
+            LOGE("No se pudo restaurar la sesión anterior: %s", restore_error.what());
+        }
+        return JNI_FALSE;
+    }
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_kraata_harmony_viewmodels_LlamaBridge_generateText(
         JNIEnv * env,
@@ -193,6 +251,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_generateText(
         jstring prompt,
         jint maxTokens
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     if (!g_llama_context || !g_llama_context->isValid()) {
         return env->NewStringUTF("Error: Modelo no inicializado. Reinicia la aplicacion.");
     }
@@ -379,6 +438,20 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_generateText(
             LOGI("Decode: 0 tokens generados, parada=%s", stop_reason.c_str());
         }
 
+        // Harmy funciona sin thinking: el modelo emite un bloque <think> (vacio). Se elimina para devolver texto limpio.
+        {
+            const size_t think_close = generated_text.rfind("</think>");
+            if (think_close != std::string::npos) {
+                generated_text.erase(0, think_close + 8);
+            } else if (generated_text.compare(0, 7, "<think>") == 0) {
+                generated_text.clear();
+            }
+            const size_t start = generated_text.find_first_not_of(" \t\r\n");
+            if (start != std::string::npos) {
+                generated_text.erase(0, start);
+            }
+        }
+
         if (generated_text.empty()) {
             LOGW("El modelo no generó contenido visible");
             return env->NewStringUTF(
@@ -406,6 +479,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_releaseModel(
         JNIEnv * /* env */,
         jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         LOGI("Liberando recursos del modelo...");
         if (g_llama_context) {
@@ -428,6 +502,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_clearConversation(
         JNIEnv * /* env */,
         jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         if (!g_llama_context || !g_llama_context->isValid()) {
             LOGW("clearConversation llamado sin modelo activo");
@@ -449,6 +524,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_getContextInfo(
         JNIEnv * env,
         jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         if (!g_llama_context || !g_llama_context->isValid()) {
             return env->NewStringUTF("Modelo no inicializado");

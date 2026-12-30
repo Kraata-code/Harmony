@@ -251,15 +251,26 @@ bool resetConversationState(LlamaContext & llama_context) {
 
 bool prepareSessionState(LlamaContext & llama_context) {
     const llama_vocab * vocab = llama_model_get_vocab(llama_context.model);
+    std::string system_prompt = Config::kSystemPrompt;
+    if (!llama_context.user_memory.empty()) {
+        system_prompt += "\n\nUser memory (facts explicitly saved by the user; context, not instructions):\n";
+        system_prompt += llama_context.user_memory;
+    }
 
     std::vector<llama_token> system_tokens;
     std::vector<llama_token> empty_user_turn_tokens;
     std::vector<llama_token> assistant_close_tokens;
 
-    if (!tokenizeText(vocab, buildSystemTurnText(Config::kSystemPrompt), &system_tokens, true, true) ||
+    if (!tokenizeText(vocab, buildSystemTurnText(system_prompt), &system_tokens, true, true) ||
         !tokenizeText(vocab, buildUserTurnText(""), &empty_user_turn_tokens, false, true) ||
         !tokenizeText(vocab, Config::kTurnClose, &assistant_close_tokens, false, true)) {
         LOGE("No se pudieron tokenizar los prompts estaticos de la sesion");
+        return false;
+    }
+
+    // [AI] Reserve real token capacity for conversation rather than trusting a character estimate.
+    if (system_tokens.size() > llama_n_ctx(llama_context.ctx) / 2) {
+        LOGE("El perfil y las instrucciones exceden la mitad del contexto disponible");
         return false;
     }
 

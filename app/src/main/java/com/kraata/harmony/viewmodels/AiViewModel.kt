@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 @HiltViewModel
@@ -32,7 +33,7 @@ class AiViewModel @Inject constructor(private val database: MusicDatabase) : Vie
         const val TAG = "AiViewModel"
 
         // Límite de tokens optimizado para respuestas rápidas
-        const val MAX_TOKENS_PER_RESPONSE = 80
+        const val MAX_TOKENS_PER_RESPONSE = 120
     }
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -49,12 +50,16 @@ class AiViewModel @Inject constructor(private val database: MusicDatabase) : Vie
 
     private var llamaEngine: LlamaEngine? = null
 
+    // Se marca de forma atomica al entrar a initEngine: evita dos initModel
+    // concurrentes sobre el contexto nativo global (use-after-free -> crash).
+    private val initStarted = AtomicBoolean(false)
+
     /**
      * Initialize the LLM engine
      * Must be called before sending messages
      */
     fun initEngine(context: MainActivity) {
-        if (_isInitialized.value || llamaEngine != null) {
+        if (!initStarted.compareAndSet(false, true)) {
             Log.i(TAG, "Engine already initialized or initializing")
             return
         }
@@ -96,6 +101,10 @@ ChatMessage(
 ➕ Agregar artistas a una playlist
    • "Agrega canciones de Metallica a la playlist Rock"
 
+🧠 Memoria personal
+   • "Recuerda que prefiero respuestas breves"
+   • "Olvida que me gusta el jazz"
+
 ¡Prueba con cualquiera de estos ejemplos! 🚀""",
     isFromMe = false
 ),
@@ -112,6 +121,7 @@ ChatMessage(
                         )
 
                         llamaEngine = null
+                        initStarted.set(false)
                     }
                 }
             } catch (e: UnsatisfiedLinkError) {
@@ -129,6 +139,7 @@ ChatMessage(
                     )
 
                     llamaEngine = null
+                    initStarted.set(false)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception initializing engine", e)
@@ -145,6 +156,7 @@ ChatMessage(
                     )
 
                     llamaEngine = null
+                    initStarted.set(false)
                 }
             }
         }
@@ -193,7 +205,7 @@ ChatMessage(
                 _isLoading.value = true
                 _errorMessage.value = null
 
-                Log.d(TAG, "Generating response for: ${text.take(50)}...")
+                Log.d(TAG, "Generating response")
 
                 // Generar respuesta con límite optimizado
                 val response = withContext(Dispatchers.IO) {
@@ -282,6 +294,7 @@ ChatMessage(
 
         llamaEngine?.release()
         llamaEngine = null
+        initStarted.set(false)
         _isInitialized.value = false
         _errorMessage.value = null
         _messages.value = emptyList()

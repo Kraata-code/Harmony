@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -93,6 +94,7 @@ fun LyricsMenu(
     onRefreshRequest: (SemanticLyrics?) -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val database = LocalDatabase.current
 
     val multilineLrc by rememberPreference(MultilineLrcKey, defaultValue = true)
@@ -308,9 +310,9 @@ fun LyricsMenu(
                 item {
                     Text(
                         text = if (!context.isInternetConnected()) {
-                            context.getString(R.string.error_no_internet)
+                            resources.getString(R.string.error_no_internet)
                         } else {
-                            context.getString(R.string.lyrics_not_found)
+                            resources.getString(R.string.lyrics_not_found)
                         },
                         textAlign = TextAlign.Center,
                         modifier = Modifier

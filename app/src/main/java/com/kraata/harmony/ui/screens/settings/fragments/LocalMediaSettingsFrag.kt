@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -112,6 +113,7 @@ import java.time.ZoneOffset
 @Composable
 fun ColumnScope.LocalScannerFrag() {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val database = LocalDatabase.current
     val coroutineScope = rememberCoroutineScope()
     val playerConnection = LocalPlayerConnection.current
@@ -182,7 +184,7 @@ fun ColumnScope.LocalScannerFrag() {
                 ) {
                     coroutineScope.launch {
                         snackbarHostState.showSnackbar(
-                            message = context.getString(R.string.scanner_missing_storage_perm),
+                            message = resources.getString(R.string.scanner_missing_storage_perm),
                             withDismissAction = true,
                             duration = SnackbarDuration.Short
                         )
@@ -234,19 +236,19 @@ fun ColumnScope.LocalScannerFrag() {
                                 coroutineScope.launch(lmScannerCoroutine) {
                                     try {
                                         snackbarHostState.showSnackbar(
-                                            message = context.getString(R.string.scanner_ytm_link_start),
+                                            message = resources.getString(R.string.scanner_ytm_link_start),
                                             withDismissAction = true,
                                             duration = SnackbarDuration.Short
                                         )
                                         scanner.localToRemoteArtist(database)
                                         snackbarHostState.showSnackbar(
-                                            message = context.getString(R.string.scanner_ytm_link_success),
+                                            message = resources.getString(R.string.scanner_ytm_link_success),
                                             withDismissAction = true,
                                             duration = SnackbarDuration.Short
                                         )
                                     } catch (e: ScannerAbortException) {
                                         snackbarHostState.showSnackbar(
-                                            message = "${context.getString(R.string.scanner_ytm_link_success)}: ${e.message}",
+                                            message = "${resources.getString(R.string.scanner_ytm_link_success)}: ${e.message}",
                                             withDismissAction = true,
                                             duration = SnackbarDuration.Short
                                         )
@@ -257,7 +259,7 @@ fun ColumnScope.LocalScannerFrag() {
                             scannerFailure = true
 
                             snackbarHostState.showSnackbar(
-                                message = "${context.getString(R.string.scanner_scan_fail)}: ${e.message}",
+                                message = "${resources.getString(R.string.scanner_scan_fail)}: ${e.message}",
                                 withDismissAction = true,
                                 duration = SnackbarDuration.Short
                             )
@@ -294,19 +296,19 @@ fun ColumnScope.LocalScannerFrag() {
                                 coroutineScope.launch(lmScannerCoroutine) {
                                     try {
                                         snackbarHostState.showSnackbar(
-                                            message = context.getString(R.string.scanner_ytm_link_start),
+                                            message = resources.getString(R.string.scanner_ytm_link_start),
                                             withDismissAction = true,
                                             duration = SnackbarDuration.Short
                                         )
                                         scanner.localToRemoteArtist(database)
                                         snackbarHostState.showSnackbar(
-                                            message = context.getString(R.string.scanner_ytm_link_success),
+                                            message = resources.getString(R.string.scanner_ytm_link_success),
                                             withDismissAction = true,
                                             duration = SnackbarDuration.Short
                                         )
                                     } catch (e: ScannerAbortException) {
                                         snackbarHostState.showSnackbar(
-                                            message = "${context.getString(R.string.scanner_ytm_link_fail)}: ${e.message}",
+                                            message = "${resources.getString(R.string.scanner_ytm_link_fail)}: ${e.message}",
                                             withDismissAction = true,
                                             duration = SnackbarDuration.Short
                                         )
@@ -317,7 +319,7 @@ fun ColumnScope.LocalScannerFrag() {
                             scannerFailure = true
 
                             snackbarHostState.showSnackbar(
-                                message = "${context.getString(R.string.scanner_scan_fail)}: ${e.message}",
+                                message = "${resources.getString(R.string.scanner_scan_fail)}: ${e.message}",
                                 withDismissAction = true,
                                 duration = SnackbarDuration.Short
                             )

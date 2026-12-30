@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Engine wrapper for llama.cpp integration with Qwen2.
+ * Engine wrapper for llama.cpp integration with Qwen3.
  *
  * The native layer now owns the persistent ChatML session so Kotlin sends plain user text turns.
  */
@@ -26,18 +26,20 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
 
     companion object {
         const val TAG = "LlamaEngine"
-        const val MODEL_FILE_NAME = "Qwen2-500M-Instruct-IQ4_XS.gguf"
+        const val MODEL_FILE_NAME = "harmy-qwen3-q4_k_m.gguf"
 
         const val MAX_TOKENS_DEFAULT = 128
         const val MAX_TOKENS_LIMIT = 256
-        const val CONTEXT_LENGTH_TOKENS = 4096
+        const val CONTEXT_LENGTH_TOKENS = 16384
     }
 
     private val llamaBridge = LlamaBridge()
     private val isInitialized = AtomicBoolean(false)
     private val runtimeInitialized = AtomicBoolean(false)
+    private val memoryStore = UserMemoryStore(context.noBackupFilesDir)
+    private val memoryConfirmation = MemoryConfirmation()
 
-    private val tools by lazy { AIToolsViewModel(database) }
+    private val tools by lazy { AIToolsViewModel(database, memoryStore) }
 
     data class ToolCall(
         val name: String,
@@ -68,13 +70,17 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
 
             Log.i(TAG, "Preparing model from assets...")
             val modelPath = ModelManager.prepareModel(context)
-            Log.i(TAG, "Initializing Qwen2 model from: $modelPath")
+            Log.i(TAG, "Initializing Qwen3 model from: $modelPath")
 
-            val success = llamaBridge.initModel(modelPath, CONTEXT_LENGTH_TOKENS)
+            val success = llamaBridge.initModel(
+                modelPath,
+                CONTEXT_LENGTH_TOKENS,
+                memoryStore.promptContent(),
+            )
 
             if (success) {
                 isInitialized.set(true)
-                Log.i(TAG, "Qwen2 model initialized successfully")
+                Log.i(TAG, "Qwen3 model initialized successfully")
             } else {
                 Log.e(TAG, "Failed to initialize model via JNI")
                 if (runtimeInitialized.getAndSet(false)) {
@@ -108,7 +114,16 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
         }
 
         try {
-            Log.d(TAG, "Generating response for: ${prompt.take(50)}...")
+            Log.d(TAG, "Generating response")
+
+            memoryConfirmation.consume(prompt)?.let { request ->
+                val update = when (request.tool) {
+                    "remember_user_fact" -> tools.rememberUserFact(request.fact)
+                    "forget_user_fact" -> tools.forgetUserFact(request.fact)
+                    else -> tools.clearUserMemory()
+                }
+                return@withContext memoryUpdateResponse(update, "Memoria actualizada.", "La memoria no cambió.")
+            }
 
             val limitedMaxTokens = maxTokens.coerceIn(1, MAX_TOKENS_LIMIT)
             val response = llamaBridge.generateText(prompt.trim(), limitedMaxTokens)
@@ -118,15 +133,18 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
                     ?: return@withContext "Error procesando la herramienta"
 
                 Log.i(TAG, "Tool name: ${toolCall.name}")
-                Log.i(TAG, "Tool arguments: ${toolCall.arguments}")
+                if (toolCall.name != "remember_user_fact" &&
+                    toolCall.name != "forget_user_fact" &&
+                    toolCall.name != "clear_user_memory"
+                ) {
+                    Log.i(TAG, "Tool arguments: ${toolCall.arguments}")
+                }
 
                 when (toolCall.name) {
                     "get_date_info" -> {
                         val result = tools.getDateInfo()
                         val finalPrompt = buildToolResultFollowUpPrompt(prompt, result)
-                        return@withContext cleanResponse(
-                            llamaBridge.generateText(finalPrompt, limitedMaxTokens)
-                        )
+                        return@withContext generateToolFollowUp(finalPrompt, result, limitedMaxTokens)
                     }
 
                     "get_internet_info" -> {
@@ -134,9 +152,7 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
                         val result = tools.getInternetInfo(query)
                         Log.i(TAG, "resultado de internet $result")
                         val finalPrompt = buildToolResultFollowUpPrompt(prompt, result)
-                        return@withContext cleanResponse(
-                            llamaBridge.generateText(finalPrompt, limitedMaxTokens)
-                        )
+                        return@withContext generateToolFollowUp(finalPrompt, result, limitedMaxTokens)
                     }
 
                     "create_playlist" -> {
@@ -153,7 +169,8 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
                         }
                     }
 
-                    "insert_artis_playlist" -> {
+                    // Canónico (el que emite el modelo fine-tuneado) + alias histórico por compatibilidad.
+                    "insert_artist_playlist", "insert_artis_playlist" -> {
                         val rawArtist = toolCall.arguments["artist"] ?: ""
                         val rawPlaylist = toolCall.arguments["playlistName"] ?: ""
                         val result = tools.insertPlaylist(rawArtist, rawPlaylist)
@@ -167,20 +184,53 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
 
                         val result = tools.findLocalSongs(query, safeLimit)
                         val finalPrompt = buildToolResultFollowUpPrompt(prompt, result)
-                        return@withContext cleanResponse(
-                            llamaBridge.generateText(finalPrompt, limitedMaxTokens)
-                        )
+                        return@withContext generateToolFollowUp(finalPrompt, result, limitedMaxTokens)
+                    }
+
+                    "remember_user_fact" -> {
+                        if (!AIToolsViewModel.authorizesMemoryTool(prompt, toolCall.name)) {
+                            return@withContext "Solo guardaré datos si me lo pides explícitamente."
+                        }
+                        return@withContext memoryConfirmation.propose(toolCall.name, toolCall.arguments["fact"].orEmpty())
+                    }
+
+                    "forget_user_fact" -> {
+                        if (!AIToolsViewModel.authorizesMemoryTool(prompt, toolCall.name)) {
+                            return@withContext "Solo borraré datos de memoria si me lo pides explícitamente."
+                        }
+                        return@withContext memoryConfirmation.propose(toolCall.name, toolCall.arguments["fact"].orEmpty())
+                    }
+
+                    "clear_user_memory" -> {
+                        if (!AIToolsViewModel.authorizesMemoryTool(prompt, toolCall.name)) {
+                            return@withContext "Solo borraré toda la memoria si me lo pides explícitamente."
+                        }
+                        return@withContext memoryConfirmation.propose(toolCall.name, "")
                     }
                 }
             }
 
             val cleanedResponse = cleanResponse(response)
-            Log.d(TAG, "Response generated: ${cleanedResponse.take(50)}...")
+            Log.d(TAG, "Response generated")
             cleanedResponse
         } catch (e: UnsatisfiedLinkError) {
             "Error: Biblioteca nativa no disponible para este dispositivo"
         } catch (e: Exception) {
             "Error: ${e.message ?: "Error desconocido"}"
+        }
+    }
+
+    private fun generateToolFollowUp(
+        finalPrompt: String,
+        toolResult: String,
+        maxTokens: Int,
+    ): String {
+        val cleaned = cleanResponse(llamaBridge.generateText(finalPrompt, maxTokens))
+        // El modelo puede repetir el tool call en el follow-up; nunca mostrar el JSON crudo.
+        return if (tools.isToolCall(cleaned) || cleaned.startsWith("{")) {
+            toolResult.trim().ifBlank { cleaned }
+        } else {
+            cleaned
         }
     }
 
@@ -199,6 +249,25 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
         append("No devuelvas JSON.\n")
         append("No llames mas herramientas.\n")
         append("Da solo la respuesta final para el usuario.\n")
+    }
+
+    private fun memoryUpdateResponse(
+        update: UserMemoryStore.Update,
+        changedMessage: String,
+        unchangedMessage: String,
+    ): String {
+        if (!update.changed) return unchangedMessage
+
+        val applied = runCatching { llamaBridge.setUserMemory(update.content) }
+            .onFailure { Log.e(TAG, "No se pudo actualizar la memoria en la sesión activa", it) }
+            .getOrDefault(false)
+
+        return if (applied) {
+            "$changedMessage He reiniciado el contexto de conversación para aplicar el cambio."
+        } else {
+            release()
+            "$changedMessage He detenido la IA para no seguir usando el perfil anterior. Reinicia la IA para continuar."
+        }
     }
 
     private fun cleanResponse(response: String): String {
@@ -246,6 +315,7 @@ class LlamaEngine(private val context: Context, private val database: MusicDatab
     fun isInitialized(): Boolean = isInitialized.get()
 
     fun clearConversation() {
+        memoryConfirmation.clear()
         try {
             if (runtimeInitialized.get()) {
                 llamaBridge.clearConversation()

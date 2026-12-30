@@ -244,6 +244,12 @@ class MusicService : MediaLibraryService(),
     // Almacenar: (URL, expiryTime, cacheTime)
     private val songUrlCache = HashMap<String, Triple<String, Long, Long>>()
 
+    /** Client each cached url came from, so a refused one can be skipped on the next resolution. */
+    private val songUrlClient = HashMap<String, String>()
+
+    /** Headers each cached url has to be fetched with, kept alongside it for the cache-hit path. */
+    private val songUrlHeaders = HashMap<String, Map<String, String>>()
+
     // Sistema de tokens para forzar refresh de URLs
     private val forceRefreshTokens = HashMap<String, String>()
 
@@ -482,6 +488,8 @@ class MusicService : MediaLibraryService(),
             // 1. Limpiar cache de URLs en memoria
             val urlCacheSize = songUrlCache.size
             songUrlCache.clear()
+            songUrlClient.clear()
+            songUrlHeaders.clear()
             Log.i(TAG, "  ✅ songUrlCache limpiado: $urlCacheSize URLs eliminadas")
 
             // 2. Limpiar contadores y estados de reintentos
@@ -977,7 +985,14 @@ class MusicService : MediaLibraryService(),
                     )
                     Log.d(TAG, "PLAYING: Using cached URL for $mediaId: $urlPreview")
                     offloadScope.launch { recoverSong(mediaId) }
-                    return@Factory dataSpec.withUri(url.toUri()).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                    // The headers matter as much as the url: googlevideo expects the fetch to look
+                    // like the client it issued the url for, and every read past the first chunk
+                    // comes through here.
+                    return@Factory dataSpec.withUri(url.toUri())
+                        .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                        .withRequestHeaders(
+                            dataSpec.httpRequestHeaders + songUrlHeaders[mediaId].orEmpty()
+                        )
                 } else {
                     val reason = when {
                         expiryTime - safetyWindowMs < now -> "EXPIRED (${(expiryTime - now) / 1000}s)"
@@ -986,6 +1001,8 @@ class MusicService : MediaLibraryService(),
                     }
                     Log.w(TAG, "PLAYING: URL cache INVALID for $mediaId - reason: $reason")
                     songUrlCache.remove(mediaId)
+                    songUrlClient.remove(mediaId)
+                    songUrlHeaders.remove(mediaId)
                     failed403Urls.remove(mediaId) // Reset cooldown también si invalidamos
                 }
             } else if (cachedUrl == null) {
@@ -1103,7 +1120,11 @@ class MusicService : MediaLibraryService(),
             val cacheTime = System.currentTimeMillis()
             Log.d(TAG, "PLAYING: Storing URL in cache - mediaId=$mediaId, cacheTime=${SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(cacheTime))}, lastImportTime=${SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastImportTime))}")
             songUrlCache[mediaId] = Triple(streamUrl, finalExpiryMs, cacheTime)
-            dataSpec.withUri(streamUrl.toUri()).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+            songUrlClient[mediaId] = playbackData.streamClient
+            songUrlHeaders[mediaId] = playbackData.streamHeaders
+            dataSpec.withUri(streamUrl.toUri())
+                .subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                .withRequestHeaders(dataSpec.httpRequestHeaders + playbackData.streamHeaders)
         }
     }
 
@@ -1379,6 +1400,13 @@ class MusicService : MediaLibraryService(),
             failed403Urls[currentMediaId] = now
             forceRefreshTokens[currentMediaId] = "error_${now}"
 
+            // The player is the first to learn a client's url was refused mid-track, so report the
+            // client that issued it back: the retry then resolves against a different client
+            // instead of the same dead end.
+            songUrlClient[currentMediaId]?.let { client ->
+                YTPlayerUtils.markStreamClientFailed(currentMediaId, client)
+            }
+
             // Lanzar reintento
             retryWith403Backoff(currentMediaId)
             return
@@ -1407,6 +1435,8 @@ class MusicService : MediaLibraryService(),
 
     private fun invalidateMedia(mediaId: String) {
         songUrlCache.remove(mediaId)
+        songUrlClient.remove(mediaId)
+        songUrlHeaders.remove(mediaId)
         failed403Urls.remove(mediaId)
         retry403Counts.remove(mediaId)
         forceRefreshTokens.remove(mediaId)
@@ -1417,6 +1447,8 @@ class MusicService : MediaLibraryService(),
     private suspend fun invalidateMediaSync(mediaId: String) {
         // Limpiar todos los caches en memoria
         songUrlCache.remove(mediaId)
+        songUrlClient.remove(mediaId)
+        songUrlHeaders.remove(mediaId)
         retry403Counts.remove(mediaId)
 
         // NOTA: No removemos de failed403Urls aquí - queremos mantener el cooldown

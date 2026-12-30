@@ -24,9 +24,9 @@ val updateApiBaseUrl = providers.gradleProperty("updateApiBaseUrl")
 val updateTestVersionCode = providers.gradleProperty("updateTestVersionCode")
     .orNull
     ?.toInt()
-    ?: 3
+    ?: 4
 val updateTestVersionName = providers.gradleProperty("updateTestVersionName")
-    .orElse("1.1.1")
+    .orElse("1.1.2")
     .get()
 
 // Configuración de keystore con manejo seguro
@@ -75,11 +75,13 @@ android {
                     "-DLLAMA_BUILD_EXAMPLES=OFF",
                     "-DLLAMA_BUILD_TESTS=OFF",
                     "-DLLAMA_BUILD_SERVER=OFF",
-                    "-DLLAMA_BUILD_COMMON=ON",
+                    "-DLLAMA_BUILD_COMMON=OFF",
                     "-DLLAMA_BUILD_CLI=OFF",
                     "-DLLAMA_BUILD_MTMD=OFF",
                     "-DLLAMA_CURL=OFF",
-                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+                    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                    // Nativo optimizado tambien en debug: -O0 lo vuelve 20-40x mas lento
+                    "-DCMAKE_BUILD_TYPE=Release"
                 )
             }
         }
@@ -382,6 +384,9 @@ dependencies {
     testImplementation("androidx.test:core:1.6.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.1.0")
     testImplementation("org.robolectric:robolectric:4.14.1")
+
+    androidTestImplementation(libs.ext.junit)
+    androidTestImplementation("androidx.test:runner:1.6.1")
 
     // Soporte para Android N (SDK 24)
     // WebKit 1.14.0 es la última versión compatible con minSdk 24

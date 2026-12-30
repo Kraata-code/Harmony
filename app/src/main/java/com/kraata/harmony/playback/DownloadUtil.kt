@@ -18,6 +18,7 @@ import android.widget.Toast.LENGTH_SHORT
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.media3.database.DatabaseProvider
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheSpan
@@ -58,6 +59,7 @@ import com.zionhuang.innertube.models.SongItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -74,6 +76,7 @@ import java.io.IOException
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -91,6 +94,10 @@ class DownloadUtil @Inject constructor(
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
     private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
     private val songUrlCache = HashMap<String, Pair<String, Long>>()
+
+    /** Headers each cached url has to be fetched with, kept alongside it for the cache-hit path. */
+    private val songUrlHeaders = HashMap<String, Map<String, String>>()
+    private val retryAttempts = ConcurrentHashMap<String, Int>()
     private val dataSourceFactory = ResolvingDataSource.Factory(
         CacheDataSource.Factory()
             .setCache(playerCache)
@@ -110,6 +117,7 @@ class DownloadUtil @Inject constructor(
 
         songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
             return@Factory dataSpec.withUri(it.first.toUri())
+                .withRequestHeaders(dataSpec.httpRequestHeaders + songUrlHeaders[mediaId].orEmpty())
         }
 
         val playbackData = runBlocking(Dispatchers.IO) {
@@ -143,7 +151,9 @@ class DownloadUtil @Inject constructor(
         }
 
         songUrlCache[mediaId] = streamUrl to System.currentTimeMillis() + (playbackData.streamExpiresInSeconds * 1000L)
+        songUrlHeaders[mediaId] = playbackData.streamHeaders
         dataSpec.withUri(streamUrl.toUri())
+            .withRequestHeaders(dataSpec.httpRequestHeaders + playbackData.streamHeaders)
     }
     val downloadNotificationHelper = DownloadNotificationHelper(context, ExoDownloadService.CHANNEL_ID)
     val downloadManager: DownloadManager =
@@ -216,20 +226,17 @@ class DownloadUtil @Inject constructor(
 
     fun delete(song: MediaMetadata) = deleteSong(song.id)
 
-    private fun deleteSong(id: String): Boolean {
-        val deleted = localMgr.deleteFile(id)
-        if (!deleted) return false
+    private fun deleteSong(id: String) {
+        // best effort: a stuck entry whose file is already gone must still be cleared
+        retryAttempts.remove(id)
+        localMgr.deleteFile(id)
         downloads.update { map ->
             map.toMutableMap().apply {
                 remove(id)
             }
         }
-
-        runBlocking {
-            database.song(id).first()?.song?.copy(localPath = null)
-            database.updateDownloadStatus(id, null)
-        }
-        return true
+        downloadManager.removeDownload(id)
+        database.transaction { removeDownloadSong(id) }
     }
 
     /**
@@ -451,6 +458,38 @@ class DownloadUtil @Inject constructor(
                     download: Download,
                     finalException: Exception?
                 ) {
+                    if (download.state == Download.STATE_FAILED) {
+                        val id = download.request.id
+                        val attempt = retryAttempts[id] ?: 0
+                        if (isTransientDownloadFailure(finalException) && attempt < downloadRetryBackoffMs.size) {
+                            retryAttempts[id] = attempt + 1
+                            if ((finalException as? HttpDataSource.InvalidResponseCodeException)?.responseCode == 403) {
+                                // expired stream url: force a fresh one on the next attempt
+                                songUrlCache.remove(id)
+                                songUrlHeaders.remove(id)
+                            }
+                            val request = download.request
+                            val retryDelayMs = downloadRetryBackoffMs[attempt]
+                            Log.w(TAG, "Transient failure for $id, retry ${attempt + 1} in ${retryDelayMs}ms")
+                            CoroutineScope(dlCoroutine).launch {
+                                delay(retryDelayMs)
+                                // skip if the user deleted it or a newer failure superseded this retry
+                                if (retryAttempts[id] == attempt + 1) {
+                                    DownloadService.sendAddDownload(
+                                        context, ExoDownloadService::class.java, request, false
+                                    )
+                                }
+                            }
+                        } else {
+                            retryAttempts.remove(id)
+                            // dead download (e.g. video unavailable): drop it so it stops lingering in the queue
+                            DownloadService.sendRemoveDownload(
+                                context, ExoDownloadService::class.java, id, false
+                            )
+                        }
+                    } else if (download.state == Download.STATE_COMPLETED) {
+                        retryAttempts.remove(download.request.id)
+                    }
                     downloads.update { map ->
                         map.toMutableMap().apply {
                             val state = stateToLocalDateTime(download)
@@ -473,9 +512,36 @@ class DownloadUtil @Inject constructor(
                         }
                     }
                 }
+
+                override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
+                    retryAttempts.remove(download.request.id)
+                    downloads.update { map ->
+                        map.toMutableMap().apply {
+                            remove(download.request.id)
+                        }
+                    }
+                    CoroutineScope(Dispatchers.IO).launch {
+                        database.removeDownloadSong(download.request.id)
+                    }
+                }
             }
         )
     }
+}
+
+private val downloadRetryBackoffMs = longArrayOf(5_000L, 15_000L, 45_000L)
+
+/**
+ * Whether a failed download may succeed on a retry. HTTP 403 counts as transient: at the
+ * transfer layer it means an expired stream URL (an unavailable video fails earlier, at
+ * resolution, with a non-IOException). Everything unrecognized stays permanent.
+ */
+internal fun isTransientDownloadFailure(e: Exception?): Boolean {
+    if (e !is IOException) return false
+    if (e is HttpDataSource.InvalidResponseCodeException) {
+        return e.responseCode == 403 || e.responseCode == 408 || e.responseCode == 429 || e.responseCode >= 500
+    }
+    return true
 }
 
 fun stateToLocalDateTime(download: Download): LocalDateTime {
