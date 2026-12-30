@@ -1277,7 +1277,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
 
     // V4.1: CSA slot = ratio 2, HCA slot = ratio 1, no overlap and no indexer compressor; the index K is stored
     // next to the compressed KV ([kv | index K]) and only the KV source layers own rows
-    const bool is_v41 = model.arch == LLM_ARCH_DEEPSEEK41;
+    const bool is_v41 = false;
     const uint32_t ratio_csa = is_v41 ? 2u : DSV4_CSA_RATIO;
     const uint32_t ratio_hca = is_v41 ? 1u : DSV4_HCA_RATIO;
 

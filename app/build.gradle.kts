@@ -75,7 +75,7 @@ android {
                     "-DLLAMA_BUILD_EXAMPLES=OFF",
                     "-DLLAMA_BUILD_TESTS=OFF",
                     "-DLLAMA_BUILD_SERVER=OFF",
-                    "-DLLAMA_BUILD_COMMON=ON",
+                    "-DLLAMA_BUILD_COMMON=OFF",
                     "-DLLAMA_BUILD_CLI=OFF",
                     "-DLLAMA_BUILD_MTMD=OFF",
                     "-DLLAMA_CURL=OFF",

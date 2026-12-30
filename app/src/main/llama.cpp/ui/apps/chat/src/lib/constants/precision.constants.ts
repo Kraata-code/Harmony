@@ -1,1 +1,0 @@
-export const PRECISION_MULTIPLIER = 1000000;

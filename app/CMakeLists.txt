@@ -26,8 +26,8 @@ set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(LLAMA_TOOLS_INSTALL OFF CACHE BOOL "" FORCE)
 
-# Solo habilitar lo necesario
-set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
+# El wrapper JNI solo usa llama.h: common/ no se compila ni se usa
+set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
 
 # Deshabilitar networking
 set(LLAMA_CURL OFF CACHE BOOL "" FORCE)

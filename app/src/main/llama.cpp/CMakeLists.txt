@@ -236,8 +236,6 @@ add_subdirectory(src)
 # utils, programs, examples and tests
 #
 
-add_subdirectory(vendor)
-
 if (LLAMA_BUILD_COMMON)
     add_subdirectory(common)
 endif()
