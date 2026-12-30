@@ -104,6 +104,8 @@ lint/tmp/
 
 # misc
 .DS_Store
+__pycache__/
+*.pyc
 
 /ffMetadataEx
 /app/src/main/llama.cpp/.git.bak
