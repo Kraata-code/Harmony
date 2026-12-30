@@ -24,9 +24,9 @@ val updateApiBaseUrl = providers.gradleProperty("updateApiBaseUrl")
 val updateTestVersionCode = providers.gradleProperty("updateTestVersionCode")
     .orNull
     ?.toInt()
-    ?: 3
+    ?: 4
 val updateTestVersionName = providers.gradleProperty("updateTestVersionName")
-    .orElse("1.1.1")
+    .orElse("1.1.2")
     .get()
 
 // Configuración de keystore con manejo seguro
