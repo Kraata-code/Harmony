@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 @HiltViewModel
@@ -49,12 +50,16 @@ class AiViewModel @Inject constructor(private val database: MusicDatabase) : Vie
 
     private var llamaEngine: LlamaEngine? = null
 
+    // Se marca de forma atomica al entrar a initEngine: evita dos initModel
+    // concurrentes sobre el contexto nativo global (use-after-free -> crash).
+    private val initStarted = AtomicBoolean(false)
+
     /**
      * Initialize the LLM engine
      * Must be called before sending messages
      */
     fun initEngine(context: MainActivity) {
-        if (_isInitialized.value || llamaEngine != null) {
+        if (!initStarted.compareAndSet(false, true)) {
             Log.i(TAG, "Engine already initialized or initializing")
             return
         }
@@ -116,6 +121,7 @@ ChatMessage(
                         )
 
                         llamaEngine = null
+                        initStarted.set(false)
                     }
                 }
             } catch (e: UnsatisfiedLinkError) {
@@ -133,6 +139,7 @@ ChatMessage(
                     )
 
                     llamaEngine = null
+                    initStarted.set(false)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Exception initializing engine", e)
@@ -149,6 +156,7 @@ ChatMessage(
                     )
 
                     llamaEngine = null
+                    initStarted.set(false)
                 }
             }
         }
@@ -286,6 +294,7 @@ ChatMessage(
 
         llamaEngine?.release()
         llamaEngine = null
+        initStarted.set(false)
         _isInitialized.value = false
         _errorMessage.value = null
         _messages.value = emptyList()

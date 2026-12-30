@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,9 @@
 #include "llama.h"
 
 static std::unique_ptr<LlamaContext> g_llama_context;
+// Serializes access to the global context. Concurrent init/generate/release
+// must not overlap, or one thread frees tensors while another decodes them.
+static std::mutex g_llama_mutex;
 
 extern "C" {
 
@@ -63,6 +67,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_initModel(
         return JNI_FALSE;
     }
 
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         const char * path = env->GetStringUTFChars(modelPath, nullptr);
         const std::string model_path = path != nullptr ? path : "";
@@ -204,6 +209,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_setUserMemory(
         jobject /* thiz */,
         jstring userMemory
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     if (!g_llama_context || !g_llama_context->isValid()) {
         return JNI_FALSE;
     }
@@ -245,6 +251,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_generateText(
         jstring prompt,
         jint maxTokens
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     if (!g_llama_context || !g_llama_context->isValid()) {
         return env->NewStringUTF("Error: Modelo no inicializado. Reinicia la aplicacion.");
     }
@@ -472,6 +479,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_releaseModel(
         JNIEnv * /* env */,
         jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         LOGI("Liberando recursos del modelo...");
         if (g_llama_context) {
@@ -494,6 +502,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_clearConversation(
         JNIEnv * /* env */,
         jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         if (!g_llama_context || !g_llama_context->isValid()) {
             LOGW("clearConversation llamado sin modelo activo");
@@ -515,6 +524,7 @@ Java_com_kraata_harmony_viewmodels_LlamaBridge_getContextInfo(
         JNIEnv * env,
         jobject /* thiz */
 ) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
     try {
         if (!g_llama_context || !g_llama_context->isValid()) {
             return env->NewStringUTF("Modelo no inicializado");
